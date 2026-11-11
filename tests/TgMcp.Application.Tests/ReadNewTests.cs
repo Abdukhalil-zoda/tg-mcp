@@ -160,9 +160,11 @@ public class ReadNewTests
     public async Task Inputs_are_clamped_and_validated()
     {
         var h = H(ReadAll);
-        h.Telegram.Add(Channel, [.. Enumerable.Range(1, 150).Select(i => Msg(Channel.Id, i, "text " + i))]);
+        h.Telegram.Add(Channel, [.. Enumerable.Range(1, 1200).Select(i => Msg(Channel.Id, i, "text " + i))]);
         Assert.Single(Ids(Chat(await h.ReadNew.RunAsync(One("@example_channel", 0), 0, 1500, false, Ct))));
-        Assert.Equal(100, Ids(Chat(await h.ReadNew.RunAsync(One("@example_channel", 0), 1000, 1500, false, Ct))).Length);
+        var big = H([.. ReadAll, ("Limits__MaxMessagesPerCall", "5000")]);
+        big.Telegram.Add(Channel, [.. Enumerable.Range(1, 1200).Select(i => Msg(Channel.Id, i, "text " + i))]);
+        Assert.Equal(ReadNewTool.MaxLimit, Ids(Chat(await big.ReadNew.RunAsync(One("@example_channel", 1), 5000, 1500, false, Ct))).Length);
         Assert.Equal("t", Chat(await h.ReadNew.RunAsync(One("@example_channel", 0), 1, 0, false, Ct)).GetProperty("messages")[0].GetProperty("text").GetString());
 
         var empty = await h.ReadNew.RunAsync([], 50, 1500, false, Ct);
