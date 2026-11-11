@@ -108,7 +108,7 @@ public sealed class TelegramTools
         "export=true writes the full result to a file in the data dir and returns only a summary without text." + Untrusted)]
     public async Task<CallToolResult> ReadNew(
         [Description("1-50 chats: { chat: id or @username, after_id: last seen message id (0 = bootstrap) }.")] ReadNewChat[] chats,
-        [Description("Maximum messages per chat (1-100).")] int limit_per_chat = 50,
+        [Description("Maximum messages per chat (1-1000).")] int limit_per_chat = 50,
         [Description("Maximum characters of text per message; longer texts are cut and marked truncated (1-4096).")] int max_text = 1500,
         [Description("Write the full result to /data/exports/read_new-<UTC>.json and return only a summary (no message text).")] bool export = false,
         CancellationToken cancellationToken = default) =>

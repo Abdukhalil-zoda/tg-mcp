@@ -33,7 +33,7 @@ public sealed class ReadNewTool
     public const int MaxChats = 50;
 
     /// <summary>Largest <c>limit_per_chat</c>.</summary>
-    public const int MaxLimit = 100;
+    public const int MaxLimit = 1000; // 100 until 11.11: the leadgen poller then read only ~46% of the busiest groups per 15-min window
 
     /// <summary>Largest <c>max_text</c> (Telegram's message length).</summary>
     public const int MaxText = 4096;
