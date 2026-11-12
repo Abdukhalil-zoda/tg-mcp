@@ -382,3 +382,87 @@ public sealed class JoinFolderTool
             return await FolderSupport.JoinAsync(_c, l, fd.Mode, "folders", "", token).ConfigureAwait(false);
         }, ct);
 }
+
+/// <summary>
+/// organize_chats: puts groups and channels into a local folder of the owner (no invite link) and, optionally, mutes them
+/// and moves them to the archive so they leave the main chat list. Needs features.folders and folders.mode on. Only
+/// chats the owner opened to the assistant with a chat rule that allows reading are touched; people, bots, deny-rule
+/// chats and chats under "defaults" are excluded. Nothing is left, deleted or shared.
+/// </summary>
+public sealed class OrganizeChatsTool
+{
+    /// <summary>Why a chat without a read rule is left alone.</summary>
+    public const string NoRule = "no chat rule that allows reading: only chats the owner opened to the assistant are organized";
+
+    private readonly ToolContext _c;
+
+    /// <summary>Creates the tool.</summary>
+    public OrganizeChatsTool(ToolContext context) => _c = context;
+
+    /// <summary>Runs the tool.</summary>
+    public Task<ToolResult> RunAsync(string name, IReadOnlyList<long> chatIds, bool archive, bool mute, CancellationToken ct) =>
+        _c.Runner.RunAsync("organize_chats", [Need.Folders], async token =>
+        {
+            var n = FolderSupport.CheckName(name);
+            var ids = FolderSupport.CheckIds(chatIds);
+            var fd = _c.Policy.CheckFolders();
+            if (!fd.Allowed || fd.Mode != WriteMode.On)
+            {
+                var text = fd.Allowed
+                    ? "organize_chats changes the owner's chat list at once and has no draft: it needs \"folders\": { \"mode\": \"on\" }"
+                    : FolderSupport.Denied(fd, _c.Policy.Config);
+                return new ToolOutcome(ToolResult.Error(text), null, 0, false, "folders", $"{ids.Count} chat(s), mode {Names.Snake(fd.Mode)}, denied");
+            }
+            var (groups, excluded) = await FolderSupport.ClassifyAsync(_c, ids, token).ConfigureAwait(false);
+            var candidates = new List<TgChat>();
+            foreach (var chat in groups)
+            {
+                var d = _c.Policy.Effective(chat.Info);
+                if (d.Source == DecisionSource.ChatRule && d.Read) candidates.Add(chat);
+                else excluded.Add(new { id = chat.Id, title = chat.Title, reason = NoRule });
+            }
+            if (candidates.Count == 0)
+                return ToolOutcome.Failed($"none of the {ids.Count} chat(s) can be organized (people, bots, unknown, denied or without a read rule)", null, "folders");
+
+            var chunks = candidates.Chunk(FolderSupport.ChatsPerFolder).ToList();
+            var folders = new List<object>();
+            var done = new List<TgChat>();
+            string? error = null;
+            int archived = 0, muted = 0;
+            for (var i = 0; i < chunks.Count && error is null; i++)
+            {
+                var folderName = FolderSupport.PartName(n, i + 1, chunks.Count);
+                try
+                {
+                    var (folderId, added) = await _c.Telegram.AddToLocalFolderAsync(folderName, [.. chunks[i].Select(x => x.Id)], token).ConfigureAwait(false);
+                    folders.Add(new { name = folderName, folder_id = folderId, chats = chunks[i].Length, added });
+                    foreach (var chat in chunks[i])
+                    {
+                        if (mute) { await _c.Telegram.MuteChatAsync(chat.Id, token).ConfigureAwait(false); muted++; }
+                        if (archive) { await _c.Telegram.ArchiveChatAsync(chat.Id, token).ConfigureAwait(false); archived++; }
+                        done.Add(chat);
+                    }
+                }
+                catch (TelegramCallException e)
+                {
+                    error = (FolderSupport.Friendly(e) is { } f ? $"{f} [telegram: {e.TdMessage}]" : null) ?? $"Telegram refused: {FolderSupport.ErrorName(e)}";
+                }
+            }
+            var payload = new
+            {
+                status = error is null ? "organized" : done.Count > 0 ? "partly_organized" : "nothing_organized",
+                folders,
+                organized = done.Count,
+                muted,
+                archived,
+                not_processed = candidates.Count - done.Count,
+                excluded,
+                error,
+                hint = archive && !mute ? "Unmuted chats return to the main list with each new message; pass mute=true to keep them archived." : null,
+            };
+            var reason = $"mode on, {ids.Count} chat(s), {folders.Count} folder(s), {done.Count} organized, {muted} muted, {archived} archived, {excluded.Count} excluded"
+                + (error is null ? "" : ", stopped by telegram error");
+            var result = done.Count == 0 && error is not null ? ToolResult.Error(error) : ToolResult.Ok(payload);
+            return new ToolOutcome(result, null, done.Count, true, "folders", reason);
+        }, ct);
+}

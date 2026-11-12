@@ -335,6 +335,37 @@ internal sealed class FakeTelegram : ITelegramClient
         return Task.CompletedTask;
     }
 
+    public Dictionary<string, List<long>> LocalFolders { get; } = [];
+    public List<long> Archived { get; } = [];
+    public List<long> Muted { get; } = [];
+    public TelegramCallException? ArchiveFailure { get; set; }
+    public int FailArchiveAfter { get; set; } = int.MaxValue;
+
+    public Task<(int FolderId, int Added)> AddToLocalFolderAsync(string name, IReadOnlyList<long> chatIds, CancellationToken ct)
+    {
+        Calls++;
+        if (CreateFolderFailure is not null && LocalFolders.Count >= FailCreateFolderAfter) throw CreateFolderFailure;
+        if (!LocalFolders.TryGetValue(name, out var list)) LocalFolders[name] = list = [];
+        var fresh = chatIds.Where(x => !list.Contains(x)).ToList();
+        list.AddRange(fresh);
+        return Task.FromResult((100 + LocalFolders.Keys.ToList().IndexOf(name), fresh.Count));
+    }
+
+    public Task ArchiveChatAsync(long chatId, CancellationToken ct)
+    {
+        Calls++;
+        if (ArchiveFailure is not null && Archived.Count >= FailArchiveAfter) throw ArchiveFailure;
+        Archived.Add(chatId);
+        return Task.CompletedTask;
+    }
+
+    public Task MuteChatAsync(long chatId, CancellationToken ct)
+    {
+        Calls++;
+        Muted.Add(chatId);
+        return Task.CompletedTask;
+    }
+
     public Task<IReadOnlyDictionary<string, IReadOnlySet<long>>> GetFolderChatsAsync(CancellationToken ct)
     {
         Calls++;
@@ -559,6 +590,7 @@ internal sealed class Harness
     public SearchPublicTool SearchPublic => new(Context, _publicLimiter ??= new PublicSearchRateLimiter(Policy.Config.PublicSearchesPerHour, Time));
     public FindChatsTool FindChats => new(Context);
     public ShareFolderTool ShareFolder => new(Context, DraftStore);
+    public OrganizeChatsTool Organize => new(Context);
     public JoinFolderTool JoinFolder => new(Context, DraftStore, _joinLimiter ??= new JoinRateLimiter(Policy.Config.JoinsPerHour, Policy.Config.JoinsPerDay, Time));
     public PreviewChatTool Preview => new(Context);
     public MarkReadTool MarkRead => new(Context);

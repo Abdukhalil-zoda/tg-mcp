@@ -607,6 +607,49 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
     }
 
     /// <inheritdoc />
+    public async Task<(int FolderId, int Added)> AddToLocalFolderAsync(string name, IReadOnlyList<long> chatIds, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(chatIds);
+        var folders = S.Folders ?? throw new TelegramUnavailableException("chat folder list not received from Telegram yet");
+        var existing = folders.FirstOrDefault(f => string.Equals(f.Name?.Text?.Text, name, StringComparison.Ordinal));
+        if (existing is null) return (await CreateChatFolderAsync(name, chatIds, ct).ConfigureAwait(false), chatIds.Count);
+        var folder = await S.CallAsync(new GetChatFolder { ChatFolderId = existing.Id }, ct).ConfigureAwait(false);
+        var included = (folder.IncludedChatIds ?? []).ToList();
+        var known = included.Concat(folder.PinnedChatIds ?? []).ToHashSet();
+        var fresh = chatIds.Where(known.Add).ToList();
+        if (fresh.Count == 0) return (existing.Id, 0);
+        folder.IncludedChatIds = [.. included, .. fresh];
+        folder.ExcludedChatIds = [.. (folder.ExcludedChatIds ?? []).Where(x => !fresh.Contains(x))];
+        await S.CallAsync(new EditChatFolder { ChatFolderId = existing.Id, Folder = folder }, ct).ConfigureAwait(false);
+        return (existing.Id, fresh.Count);
+    }
+
+    /// <inheritdoc />
+    public async Task ArchiveChatAsync(long chatId, CancellationToken ct)
+    {
+        await S.CallAsync(new AddChatToList { ChatId = chatId, ChatList = new ChatList.ChatListArchive() }, ct).ConfigureAwait(false);
+        await Task.Delay(BulkPause, ct).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async Task MuteChatAsync(long chatId, CancellationToken ct)
+    {
+        var chat = await S.CallAsync(new GetChat { ChatId = chatId }, ct).ConfigureAwait(false);
+        var settings = chat.NotificationSettings ?? throw new TelegramCallException(500, "chat has no notification settings");
+        if (!settings.UseDefaultMuteFor && settings.MuteFor > MutedForGood / 2) return; // already muted for good
+        settings.UseDefaultMuteFor = false;
+        settings.MuteFor = MutedForGood;
+        await S.CallAsync(new SetChatNotificationSettings { ChatId = chatId, NotificationSettings = settings }, ct).ConfigureAwait(false);
+        await Task.Delay(BulkPause, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>Pause after each per-chat call of a bulk action (archive, mute) so a list of chats does not hit flood limits.</summary>
+    private static readonly TimeSpan BulkPause = TimeSpan.FromMilliseconds(300);
+
+    /// <summary>mute_for value Telegram treats as "forever" (about 10 years, in seconds).</summary>
+    private const int MutedForGood = 10 * 366 * 24 * 3600;
+
+    /// <inheritdoc />
     public async Task<IReadOnlyList<long>> GetChatsForFolderLinkAsync(int folderId, CancellationToken ct) =>
         (await S.CallAsync(new GetChatsForChatFolderInviteLink { ChatFolderId = folderId }, ct).ConfigureAwait(false)).ChatIds ?? [];
 

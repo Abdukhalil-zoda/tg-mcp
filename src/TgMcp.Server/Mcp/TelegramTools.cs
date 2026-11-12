@@ -38,13 +38,15 @@ public sealed class TelegramTools
     private readonly AddMemberTool _addMember;
     private readonly ShareFolderTool _shareFolder;
     private readonly JoinFolderTool _joinFolder;
+    private readonly OrganizeChatsTool _organize;
 
     /// <summary>Created per call by the MCP host.</summary>
     public TelegramTools(ListChatsTool list, ReadMessagesTool read, ReadTopicTool topic, GetMessageTool get,
         SearchChatTool searchChat, SearchAllTool searchAll, DownloadMediaTool download, SendMessageTool send,
         JoinChatTool join, PreviewChatTool preview, MarkReadTool markRead, ReactTool react, ForwardTool forward,
         EditMessageTool edit, DeleteMessageTool delete, AiTools ai, SearchPublicTool searchPublic, FindChatsTool findChats,
-        AddMemberTool addMember, ShareFolderTool shareFolder, JoinFolderTool joinFolder, ReadNewTool readNew)
+        AddMemberTool addMember, ShareFolderTool shareFolder, JoinFolderTool joinFolder, ReadNewTool readNew,
+        OrganizeChatsTool organize)
     {
         _readNew = readNew;
         _searchPublic = searchPublic;
@@ -52,6 +54,7 @@ public sealed class TelegramTools
         _addMember = addMember;
         _shareFolder = shareFolder;
         _joinFolder = joinFolder;
+        _organize = organize;
         _ai = ai;
         _edit = edit;
         _delete = delete;
@@ -310,6 +313,19 @@ public sealed class TelegramTools
         [Description("Chat ids of groups/channels to include (1-1000), e.g. from find_chats.")] long[] chat_ids,
         CancellationToken cancellationToken = default) =>
         Map(await _shareFolder.RunAsync(name, chat_ids, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>organize_chats.</summary>
+    [McpServerTool(Name = "organize_chats", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true)]
+    [Description("Put groups/channels into a LOCAL folder of the owner's account (no invite link; created if missing, extended if it exists) and, " +
+        "by default, mute them and move them to the archive so they leave the owner's main chat list. Only chats with a read rule in the owner's " +
+        "policy are touched; nothing is left, deleted or shared. Needs folders mode \"on\". Only when the owner asked for it.")]
+    public async Task<CallToolResult> OrganizeChats(
+        [Description("Folder name, 1-12 characters (a number is appended when more than 100 chats are split).")] string name,
+        [Description("Chat ids of groups/channels (1-1000), e.g. from find_chats or list_chats.")] long[] chat_ids,
+        [Description("Move the chats to the archive (out of the main chat list).")] bool archive = true,
+        [Description("Mute the chats; unmuted archived chats return to the main list with every new message.")] bool mute = true,
+        CancellationToken cancellationToken = default) =>
+        Map(await _organize.RunAsync(name, chat_ids, archive, mute, cancellationToken).ConfigureAwait(false));
 
     /// <summary>join_chat_folder.</summary>
     [McpServerTool(Name = "join_chat_folder", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]

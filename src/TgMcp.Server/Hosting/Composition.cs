@@ -91,6 +91,7 @@ public static class Composition
         services.AddSingleton<FindChatsTool>();
         services.AddSingleton<ShareFolderTool>();
         services.AddSingleton<JoinFolderTool>();
+        services.AddSingleton<OrganizeChatsTool>();
         services.AddSingleton<JoinChatTool>();
         services.AddSingleton<PreviewChatTool>();
         services.AddSingleton<MarkReadTool>();

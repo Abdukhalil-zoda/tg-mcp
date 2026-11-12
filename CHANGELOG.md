@@ -6,6 +6,9 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `organize_chats` (`features.folders`, `folders.mode: "on"`): puts groups/channels that have a read rule into a
+  local folder (no invite link; created or extended) and by default mutes and archives them, so busy groups leave
+  the main chat list. No draft mode; nothing is left, deleted or shared.
 - `read_new` (read, per chat): polls 1–50 chats in one call. Per chat the messages after `after_id`, oldest
   first, capped by `limit_per_chat` with `more`/`last_id` for the next window; `after_id: 0` bootstraps with the
   newest page. Sequential, at most 5 history pages per chat (`gap` when `after_id` is further back). Denied or

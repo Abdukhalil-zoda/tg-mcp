@@ -503,4 +503,61 @@ public class FolderToolTests
         foreach (var e in h.Audit.Entries) Assert.DoesNotContain("Unknown123", e.Reason, StringComparison.Ordinal);
         NoSlugInAudit(h);
     }
+
+    private static (string, string)[] ReadRules(int n) =>
+        [.. Enumerable.Range(1, n).SelectMany(i => new[] { ($"Chats__{i - 1}__Id", (-1000000000000L - i).ToString(System.Globalization.CultureInfo.InvariantCulture)), ($"Chats__{i - 1}__Read", "true") })];
+
+    [Fact]
+    public async Task Organize_needs_mode_on_and_touches_only_chats_with_a_read_rule()
+    {
+        var draft = H([("Folders__Mode", "draft"), .. ReadRules(3)]);
+        var refused = await draft.Organize.RunAsync("Logistics", Ids(3), true, true, Ct);
+        Assert.True(refused.IsError);
+        Assert.Contains("\"mode\": \"on\"", refused.Text, StringComparison.Ordinal);
+        Assert.Empty(draft.Telegram.LocalFolders);
+        Assert.True((await H(ReadRules(3)).Organize.RunAsync("Logistics", Ids(3), true, true, Ct)).IsError); // folders.mode off
+
+        var h = H([("Folders__Mode", "on"), .. ReadRules(3), ("Deny__0__Id", "-1000000000002")]);
+        var root = Json(await h.Organize.RunAsync("Logistics", [.. Ids(5), 111, 999], true, true, Ct));
+        Assert.Equal("organized", root.GetProperty("status").GetString());
+        long[] expected = [-1000000000001, -1000000000003];
+        Assert.Equal(expected, h.Telegram.LocalFolders["Logistics"]);
+        Assert.Equal(expected, h.Telegram.Archived);
+        Assert.Equal(expected, h.Telegram.Muted);
+        Assert.Empty(h.Telegram.FolderLinks); // a local folder: no invite link
+        var excluded = root.GetProperty("excluded").EnumerateArray().ToDictionary(e => e.GetProperty("id").GetInt64(), e => e.GetProperty("reason").GetString());
+        Assert.Equal(Denials.HardDeny, excluded[-1000000000002]);
+        Assert.Equal(OrganizeChatsTool.NoRule, excluded[-1000000000004]);
+        Assert.Equal(OrganizeChatsTool.NoRule, excluded[-1000000000005]);
+        Assert.Contains("people and bots", excluded[111], StringComparison.Ordinal);
+        Assert.Contains("unknown chat id", excluded[999], StringComparison.Ordinal);
+        Assert.Contains("2 organized, 2 muted, 2 archived, 5 excluded", h.LastAudit.Reason, StringComparison.Ordinal);
+
+        Assert.True((await h.Organize.RunAsync("Logistics", [-1000000000004, 111], true, true, Ct)).IsError); // nothing with a rule
+    }
+
+    [Fact]
+    public async Task Organize_extends_the_folder_keeps_flags_optional_and_reports_a_telegram_stop()
+    {
+        var h = H([("Folders__Mode", "on"), .. ReadRules(4)]);
+        var first = Json(await h.Organize.RunAsync("Logistics", Ids(2), false, false, Ct));
+        Assert.Equal(2, first.GetProperty("folders")[0].GetProperty("added").GetInt32());
+        Assert.Empty(h.Telegram.Archived);
+        Assert.Empty(h.Telegram.Muted);
+
+        var again = Json(await h.Organize.RunAsync("Logistics", Ids(3), true, false, Ct));
+        Assert.Equal(1, again.GetProperty("folders")[0].GetProperty("added").GetInt32()); // only the new chat
+        Assert.Equal(3, h.Telegram.LocalFolders["Logistics"].Count);
+        Assert.Equal(3, h.Telegram.Archived.Count);
+        Assert.Contains("mute=true", again.GetProperty("hint").GetString(), StringComparison.Ordinal);
+
+        var stop = H([("Folders__Mode", "on"), .. ReadRules(4)]);
+        stop.Telegram.ArchiveFailure = new TelegramCallException(429, "Too Many Requests: retry after 30");
+        stop.Telegram.FailArchiveAfter = 2;
+        var partial = Json(await stop.Organize.RunAsync("Logistics", Ids(4), true, true, Ct));
+        Assert.Equal("partly_organized", partial.GetProperty("status").GetString());
+        Assert.Equal(2, partial.GetProperty("organized").GetInt32());
+        Assert.Equal(2, partial.GetProperty("not_processed").GetInt32());
+        Assert.False(string.IsNullOrEmpty(partial.GetProperty("error").GetString()));
+    }
 }

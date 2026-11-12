@@ -328,6 +328,19 @@ public interface ITelegramClient
 
     /// <summary>Chat folder title to the ids of the chats currently in that folder.</summary>
     Task<IReadOnlyDictionary<string, IReadOnlySet<long>>> GetFolderChatsAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Adds <paramref name="chatIds"/> to the owner's local (not shareable) folder named <paramref name="name"/>, creating
+    /// the folder if there is none (createChatFolder / getChatFolder + editChatFolder). No invite link is made. Returns the
+    /// folder id and how many of the chats were not in it before.
+    /// </summary>
+    Task<(int FolderId, int Added)> AddToLocalFolderAsync(string name, IReadOnlyList<long> chatIds, CancellationToken ct);
+
+    /// <summary>Moves a chat to the archive chat list (addChatToList). The chat itself is not changed or left.</summary>
+    Task ArchiveChatAsync(long chatId, CancellationToken ct);
+
+    /// <summary>Mutes a chat's notifications for good (setChatNotificationSettings); the other notification settings stay.</summary>
+    Task MuteChatAsync(long chatId, CancellationToken ct);
 }
 
 /// <summary>Where a downloaded file was stored.</summary>
