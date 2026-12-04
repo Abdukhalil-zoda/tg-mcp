@@ -18,6 +18,16 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
     private static readonly TimeSpan CacheTtl = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan SendConfirmTimeout = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// TDLib keeps every user and chat it has seen in memory for the life of the client. A poller reading busy groups
+    /// sees tens of thousands of senders a day, so a long-running client grows until the container limit kills it
+    /// (11.5 days at 384 MB on 04.12). Restarting the client between calls frees that memory without an MCP reconnect.
+    /// </summary>
+    internal static readonly TimeSpan RecycleAfter = TimeSpan.FromHours(6);
+
+    /// <summary>Most cached sender names; the cache is cleared when it grows past this.</summary>
+    internal const int MaxCachedUsers = 20_000;
+
     private readonly TelegramOptions _o;
     private readonly TimeProvider _time;
     private readonly ILogger<TdTelegramClient> _log;
@@ -25,6 +35,7 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
     private readonly ConcurrentDictionary<long, (TgChat Chat, DateTimeOffset At)> _chats = new();
     private readonly ConcurrentDictionary<long, (string Name, string? Username, bool IsBot)> _users = new();
     private TdSession? _session;
+    private DateTimeOffset _sessionStarted;
     private long _myId;
 
     /// <summary>Creates the client; nothing is started until <see cref="EnsureReadyAsync"/>.</summary>
@@ -41,17 +52,19 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
     /// <inheritdoc />
     public async Task EnsureReadyAsync(CancellationToken ct)
     {
-        if (_session?.State is AuthorizationStateReady) return;
+        if (_session?.State is AuthorizationStateReady && !RecycleDue()) return;
         await _startGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_session?.State is AuthorizationStateReady) return;
+            if (_session?.State is AuthorizationStateReady && !RecycleDue()) return;
             if (_o.Problem() is string problem) throw new TelegramUnavailableException(problem);
             if (!_o.HasSession()) throw new TelegramUnavailableException("not logged in: the owner must run `tgmcp login` first");
             if (_session is not null)
             {
                 await _session.DisposeAsync().ConfigureAwait(false);
                 _session = null;
+                _users.Clear();
+                _chats.Clear();
             }
             var session = new TdSession(_o, _time, _log);
             var state = await session.WaitSettledAsync(StartTimeout, ct).ConfigureAwait(false);
@@ -68,6 +81,7 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
                     : $"not logged in ({state.GetType().Name}): the owner must run `tgmcp login`");
             }
             _session = session;
+            _sessionStarted = _time.GetUtcNow();
             var me = await session.CallAsync(new GetMe(), ct).ConfigureAwait(false);
             _myId = me.Id;
         }
@@ -76,6 +90,8 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
             _startGate.Release();
         }
     }
+
+    private bool RecycleDue() => _time.GetUtcNow() - _sessionStarted >= RecycleAfter;
 
     /// <inheritdoc />
     public async Task<IReadOnlyList<long>> GetChatIdsAsync(int limit, CancellationToken ct)
@@ -838,6 +854,7 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
                     var name = $"{user.FirstName} {user.LastName}".Trim();
                     var entry = (name.Length > 0 ? name : $"user {u.UserId}", user.Usernames?.ActiveUsernames is [var first, ..] ? first : null,
                         user.Type is UserType.UserTypeBot);
+                    if (_users.Count >= MaxCachedUsers) _users.Clear();
                     _users[u.UserId] = entry;
                     return (entry.Item1, entry.Item2, entry.Item3, u.UserId);
                 }
@@ -863,18 +880,23 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
     /// <inheritdoc />
     public async IAsyncEnumerable<TgMessage> ReadInboundAsync([System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
-        await foreach (var m in S.NewMessages.ReadAllAsync(ct).ConfigureAwait(false))
+        // A recycled session completes its channel; carry on with the next one.
+        while (!ct.IsCancellationRequested)
         {
-            TgMessage? mapped;
-            try
+            await foreach (var m in S.NewMessages.ReadAllAsync(ct).ConfigureAwait(false))
             {
-                mapped = await MapMessage(m, ct).ConfigureAwait(false);
+                TgMessage? mapped;
+                try
+                {
+                    mapped = await MapMessage(m, ct).ConfigureAwait(false);
+                }
+                catch (TelegramCallException)
+                {
+                    mapped = null; // skip messages that cannot be mapped
+                }
+                if (mapped is not null) yield return mapped;
             }
-            catch (TelegramCallException)
-            {
-                mapped = null; // skip messages that cannot be mapped
-            }
-            if (mapped is not null) yield return mapped;
+            await EnsureReadyAsync(ct).ConfigureAwait(false);
         }
     }
 

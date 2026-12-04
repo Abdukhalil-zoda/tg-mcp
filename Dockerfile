@@ -42,6 +42,7 @@ LABEL org.opencontainers.image.title="tgmcp" \
 ENV DOTNET_EnableDiagnostics=0 \
     DOTNET_gcServer=0 \
     DOTNET_TieredPGO=0 \
+    MALLOC_ARENA_MAX=2 \
     TGMCP_DataDir=/data
 WORKDIR /app
 COPY --from=publish /app/ ./

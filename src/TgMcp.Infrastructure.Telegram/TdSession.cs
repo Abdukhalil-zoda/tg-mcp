@@ -257,6 +257,7 @@ public sealed partial class TdSession : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         _client.UpdateReceived -= OnUpdate;
+        _newMessages.Writer.TryComplete();
         try
         {
             if (State is not (null or AuthorizationStateClosed))
