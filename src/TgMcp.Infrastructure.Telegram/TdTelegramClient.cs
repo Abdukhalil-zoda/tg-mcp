@@ -795,6 +795,86 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
         return new TgSent(sent.ChatId, sent.Id, DateTimeOffset.FromUnixTimeSeconds(sent.Date));
     }
 
+    /// <inheritdoc />
+    public async Task<TgSent> SendMediaAsync(OutgoingMedia media, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(media);
+        var source = await S.CallAsync(new GetMessage { ChatId = media.FromChatId, MessageId = media.FromMessageId }, ct).ConfigureAwait(false);
+        var request = new SendMessage
+        {
+            ChatId = media.ChatId,
+            TopicId = media.TopicId is int t ? new MessageTopic.MessageTopicForum { ForumTopicId = t } : null,
+            Options = new MessageSendOptions { DisableNotification = media.DisableNotification },
+            InputMessageContent = ResendContent(source.Content, new FormattedText { Text = media.Caption, Entities = [] }),
+        };
+        var sent = await S.SendAndConfirmAsync(request, SendConfirmTimeout, ct).ConfigureAwait(false);
+        return new TgSent(sent.ChatId, sent.Id, DateTimeOffset.FromUnixTimeSeconds(sent.Date));
+    }
+
+    /// <summary>The inputMessage* that sends the media of <paramref name="content"/> again by remote file id.</summary>
+    public static InputMessageContent ResendContent(MessageContent? content, FormattedText caption) => content switch
+    {
+        MessageContent.MessageVideo { Video: { } v } => new InputMessageContent.InputMessageVideo
+        {
+            Video = new InputVideo
+            {
+                Video = Remote(v.Video_),
+                Duration = v.Duration,
+                Width = v.Width,
+                Height = v.Height,
+                SupportsStreaming = v.SupportsStreaming,
+                AddedStickerFileIds = [],
+            },
+            Caption = caption,
+        },
+        MessageContent.MessagePhoto { Photo.Sizes: [_, ..] sizes } => Photo(sizes.OrderByDescending(s => (long)s.Width * s.Height).First(), caption),
+        MessageContent.MessageDocument { Document: { } d } => new InputMessageContent.InputMessageDocument
+        {
+            Document = new InputDocument { Document = Remote(d.Document_), DisableContentTypeDetection = true },
+            Caption = caption,
+        },
+        MessageContent.MessageAnimation { Animation: { } a } => new InputMessageContent.InputMessageAnimation
+        {
+            Animation = new InputAnimation
+            {
+                Animation = Remote(a.Animation_),
+                Duration = a.Duration,
+                Width = a.Width,
+                Height = a.Height,
+                AddedStickerFileIds = [],
+            },
+            Caption = caption,
+        },
+        MessageContent.MessageAudio { Audio: { } au } => new InputMessageContent.InputMessageAudio
+        {
+            Audio = new InputAudio { Audio = Remote(au.Audio_), Duration = au.Duration, Title = au.Title ?? "", Performer = au.Performer ?? "" },
+            Caption = caption,
+        },
+        _ => throw new TelegramCallException(400, "the source message has no video, photo, document, animation or audio to send"),
+    };
+
+    private static InputMessageContent.InputMessagePhoto Photo(PhotoSize size, FormattedText caption) => new()
+    {
+        Photo = new InputPhoto { Photo = Remote(size.Photo), Width = size.Width, Height = size.Height, AddedStickerFileIds = [] },
+        Caption = caption,
+    };
+
+    private static InputFile.InputFileRemote Remote(TdLib.TdApi.File? file) =>
+        file?.Remote?.Id is { Length: > 0 } id
+            ? new InputFile.InputFileRemote { Id = id }
+            : throw new TelegramCallException(400, "the source file has no remote id (not uploaded to Telegram yet)");
+
+    /// <inheritdoc />
+    public Task PinMessageAsync(long chatId, long messageId, bool disableNotification, CancellationToken ct) =>
+        S.CallAsync(new PinChatMessage { ChatId = chatId, MessageId = messageId, DisableNotification = disableNotification, OnlyForSelf = false }, ct);
+
+    /// <inheritdoc />
+    public async Task<TgMe> GetMeAsync(CancellationToken ct)
+    {
+        var me = await S.CallAsync(new GetMe(), ct).ConfigureAwait(false);
+        return new TgMe(me.Id, me.FirstName ?? "", me.LastName ?? "", me.Usernames?.ActiveUsernames is [var first, ..] ? first : null);
+    }
+
     private async Task<TgChat> MapChat(Chat chat, CancellationToken ct)
     {
         switch (chat.Type)

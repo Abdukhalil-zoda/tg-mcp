@@ -40,4 +40,39 @@ public class MessageContentMapperTests
         Assert.Equal("chataddmembers", MessageContentMapper.Kind(new MessageChatAddMembers()));
         Assert.Equal("empty", MessageContentMapper.Kind(null));
     }
+
+    private static TdLib.TdApi.File R(int id, string remote) => new() { Id = id, Remote = new RemoteFile { Id = remote, UniqueId = remote + "u" } };
+
+    [Fact]
+    public void Resend_content_reuses_the_remote_file_with_the_new_caption()
+    {
+        var caption = T("new");
+        var video = Assert.IsType<InputMessageContent.InputMessageVideo>(TdTelegramClient.ResendContent(new MessageVideo
+        {
+            Video = new Video { Duration = 30, Width = 1280, Height = 720, SupportsStreaming = true, Video_ = R(3, "vid") },
+            Caption = T("old"),
+        }, caption));
+        Assert.Equal("vid", Assert.IsType<InputFile.InputFileRemote>(video.Video.Video).Id);
+        Assert.Equal((30, 1280, 720, true), (video.Video.Duration, video.Video.Width, video.Video.Height, video.Video.SupportsStreaming));
+        Assert.Same(caption, video.Caption);
+
+        var photo = Assert.IsType<InputMessageContent.InputMessagePhoto>(TdTelegramClient.ResendContent(new MessagePhoto
+        {
+            Photo = new Photo { Sizes = [new PhotoSize { Photo = R(1, "small"), Width = 90, Height = 90 }, new PhotoSize { Photo = R(2, "big"), Width = 1280, Height = 960 }] },
+        }, caption));
+        Assert.Equal("big", Assert.IsType<InputFile.InputFileRemote>(photo.Photo.Photo).Id);
+
+        var doc = Assert.IsType<InputMessageContent.InputMessageDocument>(TdTelegramClient.ResendContent(new MessageDocument { Document = new Document { Document_ = R(4, "doc") } }, caption));
+        Assert.Equal("doc", Assert.IsType<InputFile.InputFileRemote>(doc.Document.Document).Id);
+        Assert.IsType<InputMessageContent.InputMessageAnimation>(TdTelegramClient.ResendContent(new MessageAnimation { Animation = new Animation { Animation_ = R(5, "gif") } }, caption));
+        Assert.IsType<InputMessageContent.InputMessageAudio>(TdTelegramClient.ResendContent(new MessageAudio { Audio = new Audio { Audio_ = R(6, "mp3") } }, caption));
+    }
+
+    [Fact]
+    public void Resend_content_refuses_messages_without_supported_media()
+    {
+        Assert.Throws<TgMcp.Application.Telegram.TelegramCallException>(() => TdTelegramClient.ResendContent(new MessageText { Text = T("hi") }, T("")));
+        Assert.Throws<TgMcp.Application.Telegram.TelegramCallException>(() => TdTelegramClient.ResendContent(new MessageVoiceNote { VoiceNote = new VoiceNote { Voice = R(1, "v") } }, T("")));
+        Assert.Throws<TgMcp.Application.Telegram.TelegramCallException>(() => TdTelegramClient.ResendContent(new MessageVideo { Video = new Video { Video_ = new TdLib.TdApi.File { Id = 1 } } }, T("")));
+    }
 }

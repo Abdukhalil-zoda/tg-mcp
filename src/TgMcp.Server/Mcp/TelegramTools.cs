@@ -39,6 +39,9 @@ public sealed class TelegramTools
     private readonly ShareFolderTool _shareFolder;
     private readonly JoinFolderTool _joinFolder;
     private readonly OrganizeChatsTool _organize;
+    private readonly SendMediaTool _sendMedia;
+    private readonly PinMessageTool _pin;
+    private readonly GetMeTool _me;
 
     /// <summary>Created per call by the MCP host.</summary>
     public TelegramTools(ListChatsTool list, ReadMessagesTool read, ReadTopicTool topic, GetMessageTool get,
@@ -46,8 +49,11 @@ public sealed class TelegramTools
         JoinChatTool join, PreviewChatTool preview, MarkReadTool markRead, ReactTool react, ForwardTool forward,
         EditMessageTool edit, DeleteMessageTool delete, AiTools ai, SearchPublicTool searchPublic, FindChatsTool findChats,
         AddMemberTool addMember, ShareFolderTool shareFolder, JoinFolderTool joinFolder, ReadNewTool readNew,
-        OrganizeChatsTool organize)
+        OrganizeChatsTool organize, SendMediaTool sendMedia, PinMessageTool pin, GetMeTool me)
     {
+        _sendMedia = sendMedia;
+        _pin = pin;
+        _me = me;
         _readNew = readNew;
         _searchPublic = searchPublic;
         _findChats = findChats;
@@ -171,6 +177,39 @@ public sealed class TelegramTools
         [Description("With phone: the name under which the person is added to the owner's contacts.")] string? contact_name = null,
         CancellationToken cancellationToken = default) =>
         Map(await _send.RunAsync(chat, text, reply_to_message_id, topic_id, disable_notification, phone, contact_name, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>send_media.</summary>
+    [McpServerTool(Name = "send_media", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
+    [Description("Send the video, photo, document, animation or audio of a message in a readable chat to another chat as a NEW message " +
+        "AS THE OWNER'S REAL ACCOUNT, with your own caption and no 'forwarded from' header (the file is reused, not re-uploaded). " +
+        "Sent immediately; the target chat must allow direct writing (drafts are refused). Returns the final message id and a t.me link when there is one. " +
+        "Use only when the owner asked for this message.")]
+    public async Task<CallToolResult> SendMedia(
+        [Description("Target chat id (e.g. -1001234567890) or @username.")] string chat,
+        [Description("Chat id or @username of the message whose media is sent (must be readable).")] string source_chat,
+        [Description("Id of that message in source_chat.")] long source_message_id,
+        [Description("Plain-text caption, 0-1024 characters (no markup parsed). Empty = no caption; the source caption is not copied.")] string? caption = null,
+        [Description("Forum topic id to post into (0 = none).")] int topic_id = 0,
+        [Description("Send without a notification sound.")] bool disable_notification = false,
+        CancellationToken cancellationToken = default) =>
+        Map(await _sendMedia.RunAsync(chat, source_chat, source_message_id, caption, topic_id, disable_notification, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>pin_message.</summary>
+    [McpServerTool(Name = "pin_message", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true)]
+    [Description("Pin a message for everyone in the chat AS THE OWNER. The chat must allow direct writing and the pin feature (drafts are refused). " +
+        "Use only when the owner asked.")]
+    public async Task<CallToolResult> PinMessage(
+        [Description("Chat id (e.g. -1001234567890) or @username.")] string chat,
+        [Description("Id of the message to pin.")] long message_id,
+        [Description("Pin silently (default true); false notifies chat members.")] bool disable_notification = true,
+        CancellationToken cancellationToken = default) =>
+        Map(await _pin.RunAsync(chat, message_id, disable_notification, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>get_me.</summary>
+    [McpServerTool(Name = "get_me", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
+    [Description("The owner's logged-in Telegram account: user id, first name and @username.")]
+    public async Task<CallToolResult> GetMe(CancellationToken cancellationToken = default) =>
+        Map(await _me.RunAsync(cancellationToken).ConfigureAwait(false));
 
     /// <summary>preview_chat.</summary>
     [McpServerTool(Name = "preview_chat", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = true)]

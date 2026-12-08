@@ -226,6 +226,26 @@ public class PolicyTests
     }
 
     [Fact]
+    public void Send_media_and_pin_are_gated_by_switch_and_rule_feature()
+    {
+        var p = On(("Chats__0__Id", "111"), ("Chats__0__Write", "on"), ("Chats__0__Features", "send_media,pin"),
+            ("Chats__1__Id", "-100222"), ("Chats__1__Write", "on"));
+        Assert.True(p.Check(Friend, Need.Write, Need.SendMedia).Allowed);
+        Assert.True(p.Check(Friend, Need.Write, Need.Pin).Allowed);
+        var d = p.Check(Team, Need.Write, Need.SendMedia);
+        Assert.False(d.Allowed);
+        Assert.Equal(Need.SendMedia, d.Missing);
+        Assert.Contains("feature send_media", d.Reason, StringComparison.Ordinal);
+        Assert.False(p.Check(Team, Need.Write, Need.Pin).Allowed);
+
+        var off = new PolicyEngine(PolicyConfig.FromPairs(("Enabled", "true"), ("Features__Read", "true"), ("Features__Send", "true"), ("Features__Pin", "true")));
+        var g = off.CheckSwitches(Need.Read, Need.SendMedia, Need.Write);
+        Assert.False(g.Allowed);
+        Assert.Contains("features.sendMedia", g.Reason, StringComparison.Ordinal);
+        Assert.True(off.CheckSwitches(Need.Pin, Need.Write).Allowed);
+    }
+
+    [Fact]
     public void Empty_feature_list_means_none()
     {
         var p = On(("Defaults__Features", "react"), ("Chats__0__Id", "111"), ("Chats__0__Features", ""));

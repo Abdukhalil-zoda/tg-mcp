@@ -107,6 +107,33 @@ internal sealed class FakeTelegram : ITelegramClient
         return Task.FromResult(new TgSent(message.ChatId, 1000 + Sent.Count, Harness.Now));
     }
 
+    public List<OutgoingMedia> SentMedia { get; } = [];
+
+    public Task<TgSent> SendMediaAsync(OutgoingMedia media, CancellationToken ct)
+    {
+        Calls++;
+        if (SendFailure is not null) throw SendFailure;
+        SentMedia.Add(media);
+        return Task.FromResult(new TgSent(media.ChatId, (5000L + SentMedia.Count) << 20, Harness.Now));
+    }
+
+    public List<(long Chat, long Message, bool Silent)> Pins { get; } = [];
+
+    public Task PinMessageAsync(long chatId, long messageId, bool disableNotification, CancellationToken ct)
+    {
+        Calls++;
+        Pins.Add((chatId, messageId, disableNotification));
+        return Task.CompletedTask;
+    }
+
+    public TgMe Me { get; set; } = new(777, "Owner", "", "owner_user");
+
+    public Task<TgMe> GetMeAsync(CancellationToken ct)
+    {
+        Calls++;
+        return Task.FromResult(Me);
+    }
+
     public TgReactionOptions ReactionOptions { get; set; } = new(["👍", "❤", "🔥"], ["🤩"], [], null);
     public List<(long Chat, long Message, string Emoji, bool Added)> Reactions { get; } = [];
 
@@ -599,6 +626,9 @@ internal sealed class Harness
     public DeleteMessageTool Delete => new(Context, DraftStore);
     public ForwardTool Forward => new(Context, DraftStore, _sendLimiter ??= new PerChatRateLimiter(Policy.Config.SendsPerMinute, Time));
     public ReactTool React => new(Context, DraftStore, _sendLimiter ??= new PerChatRateLimiter(Policy.Config.SendsPerMinute, Time));
+    public SendMediaTool SendMedia => new(Context, _sendLimiter ??= new PerChatRateLimiter(Policy.Config.SendsPerMinute, Time));
+    public PinMessageTool Pin => new(Context, _sendLimiter ??= new PerChatRateLimiter(Policy.Config.SendsPerMinute, Time));
+    public GetMeTool GetMe => new(Context);
     public FakeNotifier Notifier { get; } = new();
     public MemoryEventState EventState { get; } = new();
     private InboundEventProcessor? _events;

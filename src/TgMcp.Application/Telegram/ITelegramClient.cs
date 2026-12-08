@@ -82,6 +82,32 @@ public sealed record OutgoingMessage(long ChatId, string Text, long ReplyToMessa
     public const int MaxLength = 4096;
 }
 
+/// <summary>
+/// Media of an existing message to send again as a NEW message (no "forwarded from" header): the file is reused by
+/// its remote id, with a new caption.
+/// </summary>
+/// <param name="FromChatId">Chat of the message whose media is sent.</param>
+/// <param name="FromMessageId">That message.</param>
+/// <param name="ChatId">Target chat.</param>
+/// <param name="Caption">Plain-text caption (no markup parsing), at most <see cref="MaxCaption"/> characters; empty = none.</param>
+/// <param name="TopicId">Forum topic to post into (null = none).</param>
+/// <param name="DisableNotification">Send silently.</param>
+public sealed record OutgoingMedia(long FromChatId, long FromMessageId, long ChatId, string Caption, int? TopicId, bool DisableNotification)
+{
+    /// <summary>Telegram's caption limit for accounts without Premium.</summary>
+    public const int MaxCaption = 1024;
+
+    /// <summary>Message kinds (see <see cref="TgMessage.Kind"/>) whose media send_media can send.</summary>
+    public static readonly IReadOnlySet<string> Kinds = new HashSet<string>(StringComparer.Ordinal) { "video", "photo", "document", "animation", "audio" };
+}
+
+/// <summary>The logged-in account (getMe).</summary>
+/// <param name="Id">User id.</param>
+/// <param name="FirstName">First name.</param>
+/// <param name="LastName">Last name (empty if none).</param>
+/// <param name="Username">First active username without '@', if any.</param>
+public sealed record TgMe(long Id, string FirstName, string LastName, string? Username);
+
 /// <summary>A message Telegram confirmed as sent.</summary>
 /// <param name="ChatId">Chat id.</param>
 /// <param name="MessageId">Final message id.</param>
@@ -341,6 +367,19 @@ public interface ITelegramClient
 
     /// <summary>Mutes a chat's notifications for good (setChatNotificationSettings); the other notification settings stay.</summary>
     Task MuteChatAsync(long chatId, CancellationToken ct);
+
+    /// <summary>
+    /// Sends the media of <see cref="OutgoingMedia.FromMessageId"/> as a new message (sendMessage with the matching
+    /// inputMessage* and inputFileRemote; video keeps duration, width, height and supports_streaming) and waits until
+    /// Telegram confirms it. Throws <see cref="TelegramCallException"/> (400) if the message has no supported media.
+    /// </summary>
+    Task<TgSent> SendMediaAsync(OutgoingMedia media, CancellationToken ct);
+
+    /// <summary>Pins a message for everyone in the chat (pinChatMessage, only_for_self = false).</summary>
+    Task PinMessageAsync(long chatId, long messageId, bool disableNotification, CancellationToken ct);
+
+    /// <summary>The logged-in account (getMe).</summary>
+    Task<TgMe> GetMeAsync(CancellationToken ct);
 }
 
 /// <summary>Where a downloaded file was stored.</summary>

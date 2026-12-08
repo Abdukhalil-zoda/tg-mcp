@@ -71,8 +71,9 @@
                             // "read" rules (directory data only, no messages); "deny" rules still hide chats
     "addMember": false,     // add_member: add people to groups/channels AS YOU (see "addMember" below)
     "folders": false,       // share_chats_as_folder / join_chat_folder: chat folder links AS YOU (see "folders" below)
-    // Reserved for later versions (accepted and validated, currently without effect):
-    "pin": false,
+    "sendMedia": false,     // send_media: re-sends a readable message's video/photo/document/animation/audio AS YOU as a
+                            // new message (new caption, no "forwarded from"); target needs "send_media" + "write": "on"
+    "pin": false,           // pin_message: pins a message AS YOU; chat needs "pin" + "write": "on" (no draft mode)
   },
 
   // Used for chats that match no rule in "chats", and for keys a rule leaves out.
@@ -80,7 +81,7 @@
     "read": false,          // true = every chat not denied becomes readable (not recommended)
     "write": "off",         // "off" | "draft" (you approve each message: `tgmcp approve <id>`) | "on" (sent at once)
     "features": [],         // per-chat features: "search", "media_download", "mark_read", "react", "forward",
-                            // "edit_own", "delete_own", "summarize", "translate" (+ reserved: "pin")
+                            // "edit_own", "delete_own", "summarize", "translate", "send_media", "pin"
     "sinceDays": null,      // hide messages older than N days; null = no limit
     "notify": false,        // push new messages as events (see "events"); needs "read": true.
                             // Never applies to bot/channel chats or bot senders: those need an explicit rule.

@@ -97,6 +97,9 @@ public static class Composition
         services.AddSingleton<MarkReadTool>();
         services.AddSingleton<ReactTool>();
         services.AddSingleton<ForwardTool>();
+        services.AddSingleton<SendMediaTool>();
+        services.AddSingleton<PinMessageTool>();
+        services.AddSingleton<GetMeTool>();
         services.AddSingleton<ISentLog, FileSentLog>();
         services.AddSingleton<EditMessageTool>();
         services.AddSingleton<AiTools>();

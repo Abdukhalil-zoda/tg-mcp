@@ -87,7 +87,20 @@ public static class Denials
         return $"{who} is not allowed: {d.Reason}";
     }
 
-    /// <summary>A ready-to-paste rule: <c>{ "id": -100123, "name": "Title", ... }</c>.</summary>
+    /// <summary>
+    /// Text for a tool that has no draft mode, called on a chat whose effective write mode is "draft": nothing was done,
+    /// and the operator hint says how to allow it.
+    /// </summary>
+    public static string NoDraft(PolicyConfig config, Decision d, TgChat chat, string tool)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(d);
+        var who = Describe(chat);
+        var where = d.RuleIndex is int k ? $"in {RuleRef(config, k)}" : $"in a rule for this chat in \"chats\": {Snippet(chat, "\"write\": \"on\"")}";
+        return $"{who} has \"write\": \"draft\", but {tool} has no draft mode, so nothing was done. To allow it set \"write\": \"on\" {where}.";
+    }
+
+    /// <summary>A ready-to-paste rule:<c>{ "id": -100123, "name": "Title", ... }</c>.</summary>
     private static string Snippet(TgChat chat, string rest)
     {
         var name = string.IsNullOrEmpty(chat.Title) ? "" : $", \"name\": {JsonSerializer.Serialize(chat.Title, Quote)}";

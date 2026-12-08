@@ -56,8 +56,10 @@ public enum Feature
     DeleteOwn,
     /// <summary>forward (reserved for a later version).</summary>
     Forward,
-    /// <summary>pin (reserved for a later version).</summary>
+    /// <summary>pin: pin_message.</summary>
     Pin,
+    /// <summary>send_media: send_media (re-sends a readable message's media as a new message).</summary>
+    SendMedia,
 }
 
 /// <summary>Global switches (<c>features.x</c> in the config file). Read and Send gate reading/writing; the rest gate features.</summary>
@@ -87,6 +89,8 @@ public enum GlobalSwitch
     Forward,
     /// <summary>Pin feature.</summary>
     Pin,
+    /// <summary>Send-media feature (send_media).</summary>
+    SendMedia,
     /// <summary>Joining groups/channels (join_chat, preview_chat).</summary>
     Join,
     /// <summary>Searching public chats, channels and users by text (search_public).</summary>
@@ -128,6 +132,8 @@ public enum Need
     Forward,
     /// <summary>Feature pin.</summary>
     Pin,
+    /// <summary>Feature send_media.</summary>
+    SendMedia,
     /// <summary>Join a group or channel (global switch features.join + join.mode).</summary>
     Join,
     /// <summary>Search public chats (global switch features.searchPublic).</summary>
@@ -235,6 +241,7 @@ public static class Names
             ["delete_own"] = Feature.DeleteOwn,
             ["forward"] = Feature.Forward,
             ["pin"] = Feature.Pin,
+            ["send_media"] = Feature.SendMedia,
         };
 
     /// <summary>snake_case name of a feature.</summary>

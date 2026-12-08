@@ -6,6 +6,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `send_media` (`features.sendMedia` + chat feature `send_media`, target `"write": "on"`): sends the video, photo,
+  document, animation or audio of a readable message as a NEW message (sendMessage + inputFileRemote, new plain-text
+  caption up to 1024, no "forwarded from" header). Waits for the final server id; returns a `t.me` link where there is
+  one. No draft mode. Source: read, `sinceDays`/`topics`, not protected.
+- `pin_message` (`features.pin` + chat feature `pin`, `"write": "on"`): pinChatMessage, silent by default. The `pin`
+  feature, reserved until now, is in use. No draft mode.
+- `get_me` (global `features.read`): the logged-in account's id, first name and `@username`.
 - `organize_chats` (`features.folders`, `folders.mode: "on"`): puts groups/channels that have a read rule into a
   local folder (no invite link; created or extended) and by default mutes and archives them, so busy groups leave
   the main chat list. No draft mode; nothing is left, deleted or shared.
