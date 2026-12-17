@@ -102,6 +102,7 @@ public sealed class PolicyConfig
     public static readonly IReadOnlySet<string> RuntimeKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "ApiId", "ApiHash", "DatabaseKey", "DatabaseKeyFile", "AuditPath", "DataDir", "ConfigFile", "UseTestDc",
+        "HttpUrl", "HttpTokensFile", "TrustedProxies",
     };
 
     /// <summary>Policy keys that may only come from the environment (sensitive values, redacted in reports).</summary>

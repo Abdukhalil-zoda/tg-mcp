@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
     <AssemblyName>tgmcp</AssemblyName>
     <RootNamespace>TgMcp.Server</RootNamespace>
-    <Description>TgMcp composition root: MCP stdio server and owner CLI (serve, login, config check).</Description>
+    <Description>TgMcp composition root: MCP server on stdio or Streamable HTTP, and owner CLI (serve, serve-http, token, login, config check).</Description>
     <!-- linux-x64 by default; the Dockerfile publishes linux-arm64 for arm64 images. -->
     <RuntimeIdentifiers>linux-x64;linux-arm64</RuntimeIdentifiers>
     <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">linux-x64</RuntimeIdentifier>
@@ -15,7 +15,10 @@
     <ProjectReference Include="..\TgMcp.Infrastructure.Telegram\TgMcp.Infrastructure.Telegram.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="ModelContextProtocol" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
   </ItemGroup>
 </Project>

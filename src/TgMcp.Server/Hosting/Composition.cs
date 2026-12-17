@@ -22,6 +22,17 @@ public static class Composition
     public static HostApplicationBuilder CreateBuilder(string[] args)
     {
         var builder = Host.CreateEmptyApplicationBuilder(new HostApplicationBuilderSettings { Args = args });
+        ConfigureCommon(builder);
+        return builder;
+    }
+
+    /// <summary>
+    /// Config, stderr logging, options and the policy on any host builder (the generic host for stdio and the CLI,
+    /// the ASP.NET Core builder for <c>serve-http</c>).
+    /// </summary>
+    public static void ConfigureCommon(IHostApplicationBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
         builder.Configuration.AddEnvironmentVariables(PolicyConfig.Prefix);
 
         builder.Logging.ClearProviders();
@@ -55,7 +66,6 @@ public static class Composition
             .Validate(o => Path.IsPathRooted(o.DataDir), "TGMCP_DataDir must be an absolute path")
             .ValidateOnStart();
         builder.Services.AddSingleton<IPolicy>(sp => new PolicyEngine(sp.GetRequiredService<PolicyConfig>()));
-        return builder;
     }
 
     /// <summary>Registers the tools, drafts and their pipeline.</summary>
