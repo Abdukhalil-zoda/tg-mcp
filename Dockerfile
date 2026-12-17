@@ -1,10 +1,11 @@
 # syntax=docker/dockerfile:1
-# TgMcp: MCP stdio server for a Telegram user account (TDLib).
+# TgMcp: MCP server (stdio, or Streamable HTTP with `serve-http`) for a Telegram user account (TDLib).
 # Build:  docker build -t tgmcp:dev .
 # Tests:  docker build --target test .
 
 ARG SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:11.0.100-rc.3
-ARG RUNTIME_IMAGE=mcr.microsoft.com/dotnet/runtime:11.0.0-rc.3
+# aspnet (not runtime): serve-http needs the ASP.NET Core shared framework.
+ARG RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:11.0.0-rc.3
 
 # The build always runs natively on the build machine; arm64 output is cross-published (managed code + the
 # arm64 TDLib native package), so no emulation is needed except for the small runtime stage.
@@ -50,5 +51,7 @@ COPY --from=publish /app/ ./
 RUN mkdir -p /data && chown app:app /data && chmod 0700 /data
 USER app
 VOLUME ["/data"]
+# Only used by `serve-http` (TGMCP_HttpUrl, default http://0.0.0.0:8080); publish it on 127.0.0.1 only.
+EXPOSE 8080
 ENTRYPOINT ["/app/tgmcp"]
 CMD ["serve"]
