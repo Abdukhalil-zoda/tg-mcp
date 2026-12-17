@@ -83,6 +83,15 @@ public class ConfigTests
         Assert.DoesNotContain(bad.Errors, e => e.Contains("secret-hash-value", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void Http_runtime_keys_do_not_invalidate_the_policy()
+    {
+        var a = PolicyConfig.FromPairs(("Enabled", "true"), ("HttpUrl", "http://0.0.0.0:8080"), ("HttpTokensFile", "/data/t.json"),
+            ("TrustedProxies", "172.17.0.1"));
+        Assert.True(a.IsValid);
+        Assert.Equal(PolicyConfig.FromPairs(("Enabled", "true")).Sha256, a.Sha256);
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(2)]
