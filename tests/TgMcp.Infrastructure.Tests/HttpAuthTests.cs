@@ -105,7 +105,7 @@ public sealed class HttpAuthTests
         await http.SendAsync(Post(s.McpEndpoint, "secret-wrong-token"), Ct);
 
         var lines = s.Logs.Lines.ToList();
-        Assert.Contains(lines, l => l.Contains("new MCP client (initialize) with token 'alice' from 127.0.0.1", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.Contains("new MCP client (initialize) with token 'alice' on account 'a' from 127.0.0.1", StringComparison.Ordinal));
         Assert.Contains(lines, l => l.Contains("authentication failed from 127.0.0.1", StringComparison.Ordinal));
         Assert.DoesNotContain(lines, l => l.Contains(s.Tokens["alice"], StringComparison.Ordinal));
         Assert.DoesNotContain(lines, l => l.Contains("secret-wrong-token", StringComparison.Ordinal));

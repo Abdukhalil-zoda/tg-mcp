@@ -48,18 +48,19 @@ public sealed class HttpServerTests
         }
         Assert.Equal(4, s.Telegram.GetMeCalls);
         var lines = s.Logs.Lines.ToList();
-        Assert.Contains(lines, l => l.Contains("token 'alice' in use from 127.0.0.1", StringComparison.Ordinal));
-        Assert.Contains(lines, l => l.Contains("token 'bob' in use from 127.0.0.1", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.Contains("token 'alice' in use on account 'a' from 127.0.0.1", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.Contains("token 'bob' in use on account 'a' from 127.0.0.1", StringComparison.Ordinal));
 
         await alice.DisposeAsync();
 
         var after = await bob.CallToolAsync("get_me", cancellationToken: Ct);
         Assert.NotEqual(true, after.IsError);
         Assert.Equal(5, s.Telegram.GetMeCalls);
-        Assert.Same(s.Telegram.Client, s.App.Services.GetRequiredService<ITelegramClient>());
+        var account = s.Manager.Runtime("a")!;
+        Assert.Same(s.Telegram.Client, account.Services.GetRequiredService<ITelegramClient>());
 
-        // The real TDLib wrapper is a root singleton: not disposed with a session (it would throw ObjectDisposedException).
-        var td = s.App.Services.GetRequiredService<TdTelegramClient>();
+        // The real TDLib wrapper is an account singleton: not disposed with a session (it would throw ObjectDisposedException).
+        var td = account.Services.GetRequiredService<TdTelegramClient>();
         await Assert.ThrowsAsync<TelegramUnavailableException>(() => td.EnsureReadyAsync(Ct));
     }
 
