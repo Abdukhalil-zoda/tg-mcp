@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using TgMcp.Infrastructure.Telegram;
 using TgMcp.Server.Cli;
 using TgMcp.Server.Hosting;
+using TgMcp.Server.Http;
 using TgMcp.Server.Events;
 using TgMcp.Server.Mcp;
 
@@ -10,6 +11,11 @@ const string Usage = """
     usage: tgmcp [command]
 
       serve           run the MCP server on stdio (default)
+      serve-http      run the MCP server over Streamable HTTP at /mcp for many clients (bearer tokens required;
+                      listens on TGMCP_HttpUrl, default http://0.0.0.0:8080; see README «HTTP mode»)
+      token add <name> | token list | token revoke <name>
+                      manage serve-http tokens (TGMCP_HttpTokensFile, default /data/http-tokens.json);
+                      `add` prints the new token once, only its SHA-256 is stored
       login           log in to Telegram interactively (owner only, needs a TTY)
       config check [file]
                       print the effective policy and exit (non-zero if invalid); never contacts Telegram
@@ -28,6 +34,10 @@ switch (command)
 {
     case "serve":
         return await ServeAsync(args[1..]).ConfigureAwait(false);
+    case "serve-http":
+        return await HttpServer.RunAsync(args[1..]).ConfigureAwait(false);
+    case "token":
+        return TokenCommandsCli.Run(args[1..], new HttpTokenStore(HttpOptions.TokensFileFrom(Environment.GetEnvironmentVariables())), Console.Out, Console.Error);
     case "login":
         return await LoginAsync().ConfigureAwait(false);
     case "config" when args.Length > 1 && args[1] == "check":
