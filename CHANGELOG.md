@@ -6,6 +6,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `serve-http`: MCP Streamable HTTP at `/mcp` (stateless) for many clients sharing one TDLib client. Named bearer
+  tokens (`token add|list|revoke`; 32 random bytes shown once, SHA-256 stored in `/data/http-tokens.json`, 0600,
+  re-read on change), fixed-time comparison, bare 401 + `WWW-Authenticate: Bearer`, 10 failures/min per client then
+  429, `X-Forwarded-For` only from `TGMCP_TrustedProxies`, open `/healthz`. Channel events are off in this mode.
+  The runtime image is now `mcr.microsoft.com/dotnet/aspnet:11.0.0-rc.3`.
 - `send_media` (`features.sendMedia` + chat feature `send_media`, target `"write": "on"`): sends the video, photo,
   document, animation or audio of a readable message as a NEW message (sendMessage + inputFileRemote, new plain-text
   caption up to 1024, no "forwarded from" header). Waits for the final server id; returns a `t.me` link where there is

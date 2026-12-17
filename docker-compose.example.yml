@@ -2,6 +2,10 @@
 # this file is handy for `config check` and `login`:
 #   docker compose -f docker-compose.example.yml run --rm tgmcp config check
 #   docker compose -f docker-compose.example.yml run --rm tgmcp login
+# Or run ONE long-lived HTTP server for many clients (README, «HTTP mode»). Do not run both services at once:
+# TDLib allows one process per data volume.
+#   docker compose -f docker-compose.example.yml run --rm tgmcp-http token add laptop   # prints the token once
+#   docker compose -f docker-compose.example.yml up -d tgmcp-http
 services:
   tgmcp:
     image: tgmcp:dev
@@ -17,6 +21,27 @@ services:
       - ./tgmcp.env            # secrets + optional overrides (from tgmcp.env.example)
     volumes:
       # Policy (from tgmcp.example.jsonc); must be readable by uid 1654: chown root:1654, chmod 0640.
+      - ./tgmcp.json:/config/tgmcp.json:ro
+      - tgmcp-data:/data
+  tgmcp-http:
+    image: tgmcp:dev
+    command: ["serve-http"]
+    profiles: [http]            # started only on request: `up -d tgmcp-http` or `--profile http`
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    cpus: 0.5
+    tmpfs: [/tmp]
+    env_file:
+      - ./tgmcp.env
+    # environment:
+    #   TGMCP_TrustedProxies: "172.17.0.1"   # only if a reverse proxy on the host forwards X-Forwarded-For
+    ports:
+      # Loopback only. Put a TLS-terminating reverse proxy in front before exposing it beyond this host.
+      - "127.0.0.1:8787:8080"
+    volumes:
       - ./tgmcp.json:/config/tgmcp.json:ro
       - tgmcp-data:/data
 volumes:

@@ -28,6 +28,7 @@ Bot accounts can't read your chats, and handing an assistant your full account s
 - **Audit without content.** The JSONL audit log records the time, tool, chat id, count, decision, matched rule and reason. It never records message text, titles or search queries. At startup it also records the sha256 of the normalized effective config and the config file path.
 - **Audit fails closed.** If the audit file isn't writable, every call is denied before anything is sent to Telegram. If a record can't be written after a call, the result is withheld.
 - **Small surface.** These tools don't exist in the code at all: payments, Stars or gifts, bot buttons and inline queries, account, privacy, 2FA or session settings, leaving or deleting chats, admin actions (bans, rights, editing chats), Business settings and contact export. The few bulk-style tools (`add_member`, folder links) are off by default, act on one user or folder per call, are rate limited per hour and per day, and default to drafts.
+- **HTTP mode is opt-in and token-gated.** `serve-http` refuses to start without a token; every request but `/healthz` needs a named bearer token (only its SHA-256 is stored), failures are rate limited, and the port is meant for `127.0.0.1` behind a TLS proxy. See [HTTP mode](#http-mode).
 - **Hardened container.** It runs as a non-root user (uid/gid **1654**, `app`) and works with `--read-only --cap-drop ALL --security-opt no-new-privileges`. State lives only in the `/data` volume.
 
 ### Unofficial client risk
@@ -83,7 +84,7 @@ Only data already resolved for the call is shown: the id, the title and the firs
 
 ## Inbound events (Claude Code channels)
 
-TgMcp can push new Telegram messages into the assistant's session as they arrive, without polling. It uses the MCP *channel* mechanism that Claude Code understands. If `events.enabled` is true, the server:
+TgMcp can push new Telegram messages into the assistant's session as they arrive, without polling (stdio `serve` only; off in [HTTP mode](#http-mode)). It uses the MCP *channel* mechanism that Claude Code understands. If `events.enabled` is true, the server:
 
 - declares the experimental capability `claude/channel` in `initialize`;
 - starts Telegram at startup (if logged in) and listens to TDLib `updateNewMessage`;
@@ -217,7 +218,7 @@ docker build -t tgmcp:dev .
 
 The server starts and answers `tools/list` even before login or without credentials. Tool calls then return a clear error, such as `not logged in: the owner must run tgmcp login first`.
 
-Commands: `serve` (the default), `login`, `config check [file]`, `drafts`, `approve <id>`, `reject <id>`, `help`.
+Commands: `serve` (the default, stdio), `serve-http` and `token add|list|revoke` (see [HTTP mode](#http-mode)), `login`, `config check [file]`, `drafts`, `approve <id>`, `reject <id>`, `help`.
 
 ### Finding chats, adding members and folder links
 
@@ -237,6 +238,95 @@ These tools exist for jobs like "put my 200 Uzbek groups into shareable folders"
 - **`add_member`** adds exactly one user per call. In `"draft"` mode, `tgmcp drafts` shows `ADD MEMBER @user (user 123) to chat …`; approval re-checks `features.addMember`, `addMember.mode` and deny rules but doesn't need `addMember.chats`. The audit log has the chat id, the user id, the mode and the outcome (or the Telegram error name).
 - **Folder links** are secrets like invite links: anyone who has one can join the chats. They are returned to the assistant only by `share_chats_as_folder`, stored owner-only in drafts, and never written to the audit log or to error texts (`addlist#<sha256 prefix>` only).
 - **Pacing.** `joinsPerDay`/`addsPerDay` sit on top of the hourly limits; a call needs a token from both, and a refusal says which limit to wait for. Spread big batches over days; if Telegram answers `PEER_FLOOD`, stop for at least a day.
+
+## HTTP mode
+
+`serve` speaks MCP over stdio, so every client starts its own container, and TDLib allows only one process per data
+directory (`Can't lock file /data/tdlib/td.binlog`). `serve-http` instead runs **one** long-lived server that many
+clients reach over MCP Streamable HTTP at `/mcp`, each with its own bearer token. All clients share one TDLib client,
+one policy, one set of rate limits, drafts, sent-log and audit log.
+
+> **Warning.** Whoever holds a token controls the owner's Telegram account within the policy. The server speaks plain
+> HTTP: publish it on `127.0.0.1` only, and put a TLS-terminating reverse proxy (e.g. nginx) in front of it **before**
+> exposing it beyond the host. Never send a token over plain HTTP across a network.
+
+**1. Create a token.** It is 32 random bytes (base64url), printed **once**; only its SHA-256 is stored, with the name
+and creation time, in `/data/http-tokens.json` (mode 0600). The command doesn't contact Telegram:
+
+```sh
+docker run --rm -v tgmcp-data:/data tgmcp:<sha> token add laptop     # prints the token on stdout, once
+docker run --rm -v tgmcp-data:/data tgmcp:<sha> token list           # names and dates only
+docker run --rm -v tgmcp-data:/data tgmcp:<sha> token revoke laptop  # takes effect on the next request
+```
+
+With the server running, `docker exec tgmcp-http /app/tgmcp token add phone` (or `list`/`revoke`) works the same way.
+The server re-reads the file when it changes, so no restart is needed. It refuses to start with no tokens.
+
+**2. Run the server** (stop any stdio copy using the same volume first):
+
+```sh
+docker run -d --name tgmcp-http --restart unless-stopped \
+  --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --memory 384m --cpus 0.5 \
+  --env-file /etc/tgmcp/tgmcp.env \
+  -v /etc/tgmcp/tgmcp.json:/config/tgmcp.json:ro -v tgmcp-data:/data \
+  -p 127.0.0.1:8787:8080 \
+  tgmcp:<sha> serve-http
+curl -s http://127.0.0.1:8787/healthz     # "ok" (the only unauthenticated path)
+```
+
+**3. Point Claude Code at it**, e.g. in `.mcp.json` or `~/.claude.json` (`${TGMCP_TOKEN}` is expanded from the
+environment, so the token stays out of the file):
+
+```json
+{
+  "mcpServers": {
+    "tg": {
+      "type": "http",
+      "url": "http://127.0.0.1:8787/mcp",
+      "headers": { "Authorization": "Bearer ${TGMCP_TOKEN}" }
+    }
+  }
+}
+```
+
+or `claude mcp add --transport http tg http://127.0.0.1:8787/mcp --header "Authorization: Bearer $TGMCP_TOKEN"`.
+Give each client its own token, so you can revoke one without the others and see who connected.
+
+**Settings** (environment only):
+
+| Variable | Meaning |
+|---|---|
+| `TGMCP_HttpUrl` | listen URL inside the container, default `http://0.0.0.0:8080` |
+| `TGMCP_HttpTokensFile` | tokens file, default `/data/http-tokens.json` |
+| `TGMCP_TrustedProxies` | comma-separated IPs/CIDRs of reverse proxies whose `X-Forwarded-For` is honoured (default: none, the header is ignored) |
+
+**Authentication.** Every request except `GET /healthz` needs `Authorization: Bearer <token>`. The token's SHA-256 is
+compared with every stored hash in fixed time. Missing, unknown and revoked tokens all get the same bare `401` with
+`WWW-Authenticate: Bearer`. After 10 failures in a minute from one client address, that address gets `429` (with
+`Retry-After`) for the rest of the minute, even with a valid token. The client address is the TCP peer, unless the
+peer is listed in `TGMCP_TrustedProxies`; then it is the right-most `X-Forwarded-For` entry that is not a trusted
+proxy. Behind nginx on the host, the container sees the Docker bridge gateway (usually `172.17.0.1`) as the peer:
+set `TGMCP_TrustedProxies=172.17.0.1` and `proxy_set_header X-Forwarded-For $remote_addr;`, and turn off
+`proxy_buffering` for `/mcp` (responses may be event streams).
+
+**Logs.** The server logs the token **name** (and client address) when a client sends `initialize`, and when a token
+is first used from an address (or again after 10 quiet minutes). It never logs tokens, `Authorization` headers or
+request bodies.
+
+**Sessions.** The transport is stateless: there is no `Mcp-Session-Id`, so there is no session to take over and
+nothing per-client to leak; each request is authenticated on its own. A client disconnecting never touches the shared
+TDLib client, which lives as long as the process.
+
+**Channel events are off in HTTP mode.** `events.*` in the policy is ignored (a warning is logged) and the
+`claude/channel` capability is not declared. Reasons: (1) broadcasting every inbound message to every connected
+client would make several assistants react to the same message and reply more than once as the owner; (2) the
+catch-up state in `/data/events-state.json` is "delivered once", which has no meaning with many consumers; (3) every
+token holder would receive the content of every notified chat, widening the prompt-injection surface to remote
+clients; (4) a stateless transport has no channel to push on. Use `serve` (stdio) if you need channel events, or poll
+with `read_new`.
+
+Owner commands that open TDLib (`login`, `approve`) need the server stopped, as with stdio: `docker stop tgmcp-http`,
+run the command, `docker start tgmcp-http`. `drafts`, `reject`, `config check` and `token` work at any time.
 
 ## Configuration
 
@@ -320,6 +410,7 @@ Finding a chat id: the denial message for a chat contains its id and a ready-to-
 | `TGMCP_ContactsAllow` | phone numbers `send_message` may reach by `phone` (E.164, comma-separated). **Environment only**: refused in the file, validated, and redacted in `config check` (`+…67 (#hash)`) |
 | `TGMCP_DataDir` | data root, default `/data` (`tdlib/`, `files/`, `media/`, `audit.jsonl`) |
 | `TGMCP_AuditPath` | audit file, default `{DataDir}/audit.jsonl` |
+| `TGMCP_HttpUrl`, `TGMCP_HttpTokensFile`, `TGMCP_TrustedProxies` | `serve-http` only, see [HTTP mode](#http-mode) |
 | `TGMCP_<Section>__<Key>` | override for any policy key, e.g. `TGMCP_Enabled=false`, `TGMCP_Limits__MaxMediaMb=10`, `TGMCP_Media__Dir=/media` |
 
 ### Media on the host
@@ -349,14 +440,14 @@ Layout:
 src/TgMcp.Domain                  policy model, config merge/validation (file + env), decision engine (pure)
 src/TgMcp.Application             tool use cases, Telegram port, audit port, rate limiting, FLOOD_WAIT retry
 src/TgMcp.Infrastructure.Telegram TDLib adapter, login flow, media store
-src/TgMcp.Server                  composition root: Generic Host, MCP stdio, CLI, JSON config loader
+src/TgMcp.Server                  composition root: Generic Host, MCP stdio, MCP HTTP (ASP.NET Core) + token auth, CLI, JSON config loader
 tests/TgMcp.Domain.Tests          policy and config tests
 tests/TgMcp.Application.Tests     tool gating against a fake Telegram client, retry, rate limit
-tests/TgMcp.Infrastructure.Tests  JSON config loading, config check, audit sink, media store (file system)
+tests/TgMcp.Infrastructure.Tests  JSON config loading, config check, audit sink, media store, HTTP tokens/auth, two HTTP clients
 tests/TgMcp.IntegrationTests      opt-in: real TDLib against Telegram's test DC (skipped without TGMCP_IT_* variables)
 ```
 
-Image: `mcr.microsoft.com/dotnet/runtime:11.0.0-rc.3`, framework-dependent publish for linux-x64 or linux-arm64 (the build stage cross-publishes, using `tdlib.native.linux-arm64` for arm64). Releases are built by `.github/workflows/release.yml` on `v*` tags and pushed to GHCR, with cosign keyless signing, an SBOM and a provenance attestation. The runtime image already ships the libraries `libtdjson.so` needs (libssl3, zlib, libstdc++), as checked with `ldd`. Self-contained or trimmed builds aren't used, because TDLib's JSON layer relies on reflection.
+Image: `mcr.microsoft.com/dotnet/aspnet:11.0.0-rc.3` (ASP.NET Core is needed by `serve-http`), framework-dependent publish for linux-x64 or linux-arm64 (the build stage cross-publishes, using `tdlib.native.linux-arm64` for arm64). Releases are built by `.github/workflows/release.yml` on `v*` tags and pushed to GHCR, with cosign keyless signing, an SBOM and a provenance attestation. The runtime image already ships the libraries `libtdjson.so` needs (libssl3, zlib, libstdc++), as checked with `ldd`. Self-contained or trimmed builds aren't used, because TDLib's JSON layer relies on reflection.
 
 ### Integration tests (Telegram test DC)
 

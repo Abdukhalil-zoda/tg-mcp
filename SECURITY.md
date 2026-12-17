@@ -30,7 +30,13 @@ TgMcp gives an AI assistant access to a Telegram **user** account. Primary threa
 | Secrets leak through logs or audit | api_id/api_hash/database key come only from env or a file; never logged, never hashed; audit stores no message text or queries |
 | Container escape / tampering | Non-root user; works with `--read-only`, `--cap-drop ALL`, `no-new-privileges`; state only in `/data` |
 | Joining spam or phishing chats because a message asked (prompt injection) | `join_chat` needs `features.join` **and** `join.mode`; default `"off"`; `"draft"` (recommended) waits for `tgmcp approve`; `"on"` only joins targets in `join.allow`; deny rules checked on the resolved chat; `limits.joinsPerHour` (default 5); a joined chat gets no read/write access; invite hashes never audited (sha256 prefix only) |
+| Anyone who can reach `serve-http` drives the account (HTTP mode) | Opt-in command; refuses to start without a token; every request except `GET /healthz` (which returns only `ok`) needs `Authorization: Bearer`; tokens are 32 random bytes shown once, stored only as SHA-256 (name, hash, created_at; file mode 0600) and compared in fixed time; one token per client, revocable without restart (the file is re-read on change); the same bare 401 + `WWW-Authenticate: Bearer` for missing, unknown and revoked tokens; 10 failures per minute per client address, then 429; `X-Forwarded-For` honoured only from `TGMCP_TrustedProxies`; stateless transport (no session ids to steal); 1 MB request body cap; the token **name** is logged on connect, never tokens, `Authorization` headers or bodies; the container publishes on `127.0.0.1` and TLS is the reverse proxy's job |
+| Inbound events fan out to every HTTP client | Channel events are not delivered in HTTP mode (no `claude/channel` capability, `events.*` ignored with a warning) |
 | Dangerous account operations | Payment, account/security settings, chat leave/delete, admin, contact export and bulk tools do not exist in the code |
 
-Out of scope: a compromised host or Docker daemon, or an attacker who can edit the env files —
-they control the policy by definition. Protect the env file with `chmod 600` and the policy file with `chown root:1654` + `chmod 0640`.
+Out of scope: a compromised host or Docker daemon, or an attacker who can edit the env files or the `/data` volume —
+they control the policy (and the HTTP tokens file) by definition. In HTTP mode, a valid token is equivalent to the
+stdio access of a local Claude Code session: the policy still applies, but anyone holding a token acts within it.
+Exposing `serve-http` without TLS, or sharing one token between clients, is a deployment error; plain HTTP is only
+for `127.0.0.1`. A leaked token: `tgmcp token revoke <name>` (effective on the next request) and check the log for
+the name's `in use from` lines. Protect the env file with `chmod 600` and the policy file with `chown root:1654` + `chmod 0640`.
