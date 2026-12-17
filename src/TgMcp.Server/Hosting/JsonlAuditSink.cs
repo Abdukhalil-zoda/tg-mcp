@@ -17,6 +17,7 @@ public sealed partial class JsonlAuditSink : IAuditSink
     private readonly string _path;
     private readonly ILogger<JsonlAuditSink> _log;
     private readonly Lock _lock = new();
+    private readonly Func<IEnumerable<KeyValuePair<string, object?>>>? _context;
 
     /// <summary>Creates the sink for <see cref="ServerOptions.EffectiveAuditPath"/>.</summary>
     public JsonlAuditSink(IOptions<ServerOptions> options, ILogger<JsonlAuditSink> log)
@@ -24,6 +25,17 @@ public sealed partial class JsonlAuditSink : IAuditSink
         ArgumentNullException.ThrowIfNull(options);
         _path = options.Value.EffectiveAuditPath;
         _log = log;
+    }
+
+    /// <summary>
+    /// Creates a sink for <paramref name="path"/> that adds <paramref name="context"/>'s fields to every tool record
+    /// (multi-account HTTP mode: the calling token's name and its policy hash).
+    /// </summary>
+    public JsonlAuditSink(string path, ILogger<JsonlAuditSink> log, Func<IEnumerable<KeyValuePair<string, object?>>>? context)
+    {
+        _path = path;
+        _log = log;
+        _context = context;
     }
 
     /// <inheritdoc />
@@ -49,7 +61,7 @@ public sealed partial class JsonlAuditSink : IAuditSink
     public bool Write(AuditEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        return Append(new Dictionary<string, object?>
+        var row = new Dictionary<string, object?>
         {
             ["ts"] = entry.TimeUtc.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
             ["tool"] = entry.Tool,
@@ -58,7 +70,12 @@ public sealed partial class JsonlAuditSink : IAuditSink
             ["allowed"] = entry.Allowed,
             ["rule"] = entry.Rule,
             ["reason"] = entry.Reason,
-        });
+        };
+        if (_context is not null)
+        {
+            foreach (var (k, v) in _context()) row[k] = v;
+        }
+        return Append(row);
     }
 
     /// <inheritdoc />

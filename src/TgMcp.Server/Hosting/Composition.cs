@@ -32,6 +32,29 @@ public static class Composition
     /// </summary>
     public static void ConfigureCommon(IHostApplicationBuilder builder)
     {
+        ConfigureBase(builder);
+        var loaded = PolicyConfigLoader.Load(Environment.GetEnvironmentVariables());
+        var config = loaded.Policy;
+        builder.Services.AddSingleton(loaded);
+        builder.Services.AddSingleton(config);
+        builder.Services.AddOptions<TelegramOptions>().Bind(builder.Configuration)
+            .PostConfigure(o =>
+            {
+                // media.dir / media.hostDir come from the validated policy (file or env).
+                o.MediaDir = config.MediaDir;
+                o.MediaHostDir = config.MediaHostDir;
+            })
+            .Validate(o => Path.IsPathRooted(o.DataDir), "TGMCP_DataDir must be an absolute path")
+            .ValidateOnStart();
+        builder.Services.AddSingleton<IPolicy>(sp => new PolicyEngine(sp.GetRequiredService<PolicyConfig>()));
+    }
+
+    /// <summary>
+    /// Config (TGMCP_ environment), stderr logging, the clock and <see cref="ServerOptions"/>, without a policy
+    /// (multi-account <c>serve-http</c>, where every token carries its own permissions).
+    /// </summary>
+    public static void ConfigureBase(IHostApplicationBuilder builder)
+    {
         ArgumentNullException.ThrowIfNull(builder);
         builder.Configuration.AddEnvironmentVariables(PolicyConfig.Prefix);
 
@@ -52,20 +75,6 @@ public static class Composition
         builder.Services.AddOptions<ServerOptions>().Bind(builder.Configuration)
             .Validate(o => Path.IsPathRooted(o.DataDir) && Path.IsPathRooted(o.EffectiveAuditPath), "TGMCP_DataDir and TGMCP_AuditPath must be absolute paths")
             .ValidateOnStart();
-        var loaded = PolicyConfigLoader.Load(Environment.GetEnvironmentVariables());
-        var config = loaded.Policy;
-        builder.Services.AddSingleton(loaded);
-        builder.Services.AddSingleton(config);
-        builder.Services.AddOptions<TelegramOptions>().Bind(builder.Configuration)
-            .PostConfigure(o =>
-            {
-                // media.dir / media.hostDir come from the validated policy (file or env).
-                o.MediaDir = config.MediaDir;
-                o.MediaHostDir = config.MediaHostDir;
-            })
-            .Validate(o => Path.IsPathRooted(o.DataDir), "TGMCP_DataDir must be an absolute path")
-            .ValidateOnStart();
-        builder.Services.AddSingleton<IPolicy>(sp => new PolicyEngine(sp.GetRequiredService<PolicyConfig>()));
     }
 
     /// <summary>Registers the tools, drafts and their pipeline.</summary>

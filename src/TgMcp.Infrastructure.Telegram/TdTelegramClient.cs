@@ -47,6 +47,12 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
         _log = log;
     }
 
+    /// <summary>True while a TDLib session is open and logged in (false before the first call and after a failure).</summary>
+    public bool IsReady => _session?.State is AuthorizationStateReady;
+
+    /// <summary>True while a TDLib session is open (it holds the account's database).</summary>
+    public bool IsStarted => _session is not null;
+
     private TdSession S => _session ?? throw new TelegramUnavailableException("Telegram session is not started");
 
     /// <inheritdoc />

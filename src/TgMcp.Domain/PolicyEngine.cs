@@ -63,6 +63,13 @@ public interface IPolicy
     JoinDecision CheckFolders();
 }
 
+/// <summary>A policy that forwards to another one chosen per call (multi-account HTTP mode: the calling token's policy).</summary>
+public interface IPolicyProxy
+{
+    /// <summary>The policy in effect for the current call.</summary>
+    IPolicy Target { get; }
+}
+
 /// <summary>Outcome of a join check.</summary>
 /// <param name="Allowed">True if the call may proceed (as a draft or a join).</param>
 /// <param name="Mode">Effective join.mode.</param>

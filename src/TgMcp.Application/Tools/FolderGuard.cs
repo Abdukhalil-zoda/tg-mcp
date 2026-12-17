@@ -18,7 +18,8 @@ public sealed partial class FolderGuard
     private readonly TimeProvider _time;
     private readonly ILogger<FolderGuard> _log;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private DateTimeOffset _resolvedAt = DateTimeOffset.MinValue;
+    // Per policy instance: behind an IPolicyProxy every token has its own engine (and folder state).
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<IPolicy, System.Runtime.CompilerServices.StrongBox<DateTimeOffset>> _resolvedAt = [];
 
     /// <summary>Creates the guard.</summary>
     public FolderGuard(IPolicy policy, ITelegramClient client, TimeProvider time, ILogger<FolderGuard> log)
@@ -32,20 +33,22 @@ public sealed partial class FolderGuard
     /// <summary>Makes sure folder membership is fresh, if any folder deny exists.</summary>
     public async Task EnsureAsync(CancellationToken ct)
     {
-        if (!_policy.NeedsFolders) return;
-        if (_policy.FoldersResolved && _time.GetUtcNow() - _resolvedAt < RefreshInterval) return;
+        var policy = _policy is IPolicyProxy proxy ? proxy.Target : _policy;
+        if (!policy.NeedsFolders) return;
+        var resolvedAt = _resolvedAt.GetValue(policy, _ => new(DateTimeOffset.MinValue));
+        if (policy.FoldersResolved && _time.GetUtcNow() - resolvedAt.Value < RefreshInterval) return;
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_policy.FoldersResolved && _time.GetUtcNow() - _resolvedAt < RefreshInterval) return;
+            if (policy.FoldersResolved && _time.GetUtcNow() - resolvedAt.Value < RefreshInterval) return;
             try
             {
-                _policy.SetFolders(await _client.GetFolderChatsAsync(ct).ConfigureAwait(false));
-                _resolvedAt = _time.GetUtcNow();
+                policy.SetFolders(await _client.GetFolderChatsAsync(ct).ConfigureAwait(false));
+                resolvedAt.Value = _time.GetUtcNow();
             }
             catch (Exception e) when (e is TelegramCallException or TelegramUnavailableException or InvalidOperationException)
             {
-                _policy.SetFolderError(e.Message);
+                policy.SetFolderError(e.Message);
                 LogFailed(e.Message);
             }
         }

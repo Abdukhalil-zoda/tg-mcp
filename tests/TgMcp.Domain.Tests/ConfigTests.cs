@@ -87,7 +87,7 @@ public class ConfigTests
     public void Http_runtime_keys_do_not_invalidate_the_policy()
     {
         var a = PolicyConfig.FromPairs(("Enabled", "true"), ("HttpUrl", "http://0.0.0.0:8080"), ("HttpTokensFile", "/data/t.json"),
-            ("TrustedProxies", "172.17.0.1"));
+            ("TrustedProxies", "172.17.0.1"), ("AdminUrl", "http://127.0.0.1:8081"));
         Assert.True(a.IsValid);
         Assert.Equal(PolicyConfig.FromPairs(("Enabled", "true")).Sha256, a.Sha256);
     }
