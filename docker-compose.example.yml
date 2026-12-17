@@ -2,9 +2,12 @@
 # this file is handy for `config check` and `login`:
 #   docker compose -f docker-compose.example.yml run --rm tgmcp config check
 #   docker compose -f docker-compose.example.yml run --rm tgmcp login
-# Or run ONE long-lived HTTP server for many clients (README, «HTTP mode»). Do not run both services at once:
-# TDLib allows one process per data volume.
-#   docker compose -f docker-compose.example.yml run --rm tgmcp-http token add laptop   # prints the token once
+# Or run ONE long-lived HTTP daemon for several accounts and many clients (README, «HTTP mode»). It has its own
+# volume; never serve the same Telegram session from both services.
+#   docker compose -f docker-compose.example.yml run --rm tgmcp-http account add work
+#   docker compose -f docker-compose.example.yml run --rm tgmcp-http login --account work   (needs -it)
+#   docker compose -f docker-compose.example.yml run --rm tgmcp-http token add laptop --account work --preset readonly
+#   docker compose -f docker-compose.example.yml run --rm -T tgmcp-http admin set-password < password.txt
 #   docker compose -f docker-compose.example.yml up -d tgmcp-http
 services:
   tgmcp:
@@ -31,18 +34,22 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 384m
-    cpus: 0.5
+    mem_limit: 768m             # one TDLib client per account: ~150-250 MB per busy account
+    cpus: 1.0
     tmpfs: [/tmp]
     env_file:
       - ./tgmcp.env
-    # environment:
-    #   TGMCP_TrustedProxies: "172.17.0.1"   # only if a reverse proxy on the host forwards X-Forwarded-For
+    environment:
+      TGMCP_AdminUrl: "http://0.0.0.0:8081"   # admin UI; published on the host's loopback only (below)
+    #   TGMCP_TrustedProxies: "172.17.0.1"    # only if a reverse proxy on the host forwards X-Forwarded-For
     ports:
-      # Loopback only. Put a TLS-terminating reverse proxy in front before exposing it beyond this host.
-      - "127.0.0.1:8787:8080"
+      # Loopback only. Put a TLS-terminating reverse proxy in front of 8787 before exposing it beyond this host.
+      - "127.0.0.1:8787:8080"   # MCP: /mcp/<account>
+      - "127.0.0.1:8788:8081"   # admin: /admin (reach it with `ssh -L 8788:127.0.0.1:8788 <host>`; never expose it)
     volumes:
-      - ./tgmcp.json:/config/tgmcp.json:ro
-      - tgmcp-data:/data
+      # Accounts, tokens, admin credential and audit; NOT the volume of a `serve` container (import it instead:
+      # README «HTTP mode», «Import an existing single-account data directory»).
+      - tgmcp-http-data:/data
 volumes:
   tgmcp-data:
+  tgmcp-http-data:

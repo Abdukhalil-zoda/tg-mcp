@@ -51,7 +51,8 @@ COPY --from=publish /app/ ./
 RUN mkdir -p /data && chown app:app /data && chmod 0700 /data
 USER app
 VOLUME ["/data"]
-# Only used by `serve-http` (TGMCP_HttpUrl, default http://0.0.0.0:8080); publish it on 127.0.0.1 only.
-EXPOSE 8080
+# Only used by `serve-http`: MCP on 8080 (TGMCP_HttpUrl), admin on 8081 (TGMCP_AdminUrl; the default binds 127.0.0.1
+# inside the container, set http://0.0.0.0:8081 to publish it). Publish both on the host's 127.0.0.1 only.
+EXPOSE 8080 8081
 ENTRYPOINT ["/app/tgmcp"]
 CMD ["serve"]
