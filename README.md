@@ -242,91 +242,173 @@ These tools exist for jobs like "put my 200 Uzbek groups into shareable folders"
 ## HTTP mode
 
 `serve` speaks MCP over stdio, so every client starts its own container, and TDLib allows only one process per data
-directory (`Can't lock file /data/tdlib/td.binlog`). `serve-http` instead runs **one** long-lived server that many
-clients reach over MCP Streamable HTTP at `/mcp`, each with its own bearer token. All clients share one TDLib client,
-one policy, one set of rate limits, drafts, sent-log and audit log.
+directory (`Can't lock file /data/tdlib/td.binlog`). `serve-http` instead runs **one** long-lived daemon that serves
+**several Telegram accounts** to many clients over MCP Streamable HTTP:
 
-> **Warning.** Whoever holds a token controls the owner's Telegram account within the policy. The server speaks plain
-> HTTP: publish it on `127.0.0.1` only, and put a TLS-terminating reverse proxy (e.g. nginx) in front of it **before**
-> exposing it beyond the host. Never send a token over plain HTTP across a network.
+- every account has its own TDLib client and data directory `/data/accounts/<name>/` (session, drafts, sent-log,
+  media, its own `audit.jsonl`) and its own endpoint `/mcp/<name>`;
+- every client has its own **token**: a name, the accounts it may use, an optional expiry date, an optional note and,
+  per account, its own **permissions** in the same schema as the policy file (`tgmcp.example.jsonc`);
+- an **admin UI** at `/admin` on a separate listener (loopback by default) manages accounts, logins, tokens and
+  permissions, and shows the audit log.
 
-**1. Create a token.** It is 32 random bytes (base64url), printed **once**; only its SHA-256 is stored, with the name
-and creation time, in `/data/http-tokens.json` (mode 0600). The command doesn't contact Telegram:
+> **Warning.** Whoever holds a token acts as the account owner within that token's permissions. The daemon speaks
+> plain HTTP: publish it on `127.0.0.1` only, and put a TLS-terminating reverse proxy (e.g. nginx) in front of it
+> **before** exposing it beyond the host. Never expose the admin listener; reach it through an SSH tunnel.
+
+### Accounts
 
 ```sh
-docker run --rm -v tgmcp-data:/data tgmcp:<sha> token add laptop     # prints the token on stdout, once
-docker run --rm -v tgmcp-data:/data tgmcp:<sha> token list           # names and dates only
-docker run --rm -v tgmcp-data:/data tgmcp:<sha> token revoke laptop  # takes effect on the next request
+docker run --rm -v tgmcp-http-data:/data tgmcp:<sha> account add work          # creates /data/accounts/work/
+docker run --rm -it --env-file /etc/tgmcp/tgmcp.env -v tgmcp-http-data:/data tgmcp:<sha> login --account work
+docker run --rm -v tgmcp-http-data:/data tgmcp:<sha> account list
+docker run --rm -v tgmcp-http-data:/data tgmcp:<sha> account disable work      # 403, TDLib client closed
+docker run --rm -v tgmcp-http-data:/data tgmcp:<sha> account remove work --yes # data moved to accounts/.removed/
 ```
 
-With the server running, `docker exec tgmcp-http /app/tgmcp token add phone` (or `list`/`revoke`) works the same way.
-The server re-reads the file when it changes, so no restart is needed. It refuses to start with no tokens.
+Or add the account in the admin and log in there (phone, code, 2FA password: passed straight to TDLib, never logged
+or stored by TgMcp; while a login runs, MCP calls to that account get `503`). All accounts share `TGMCP_ApiId`,
+`TGMCP_ApiHash` and, by default, `TGMCP_DatabaseKey(File)`; `account import --database-key-file` gives one account
+its own key file. Every account runs its own TDLib client in the same process (TDLib supports several clients per
+process); budget roughly 150–250 MB of memory per busy account (`--memory`).
 
-**2. Run the server** (stop any stdio copy using the same volume first):
+**Import an existing single-account data directory** (e.g. a `serve` volume) without logging in again. The source is
+only **read** (mount it read-only); the session, drafts and sent-log are **copied**, and the policy file becomes the
+account's permission preset `imported` (its `media` section becomes an account setting):
+
+```sh
+docker stop <old container>     # the old volume must not be in use; never run it again next to the daemon
+docker run --rm --env-file /etc/tgmcp/tgmcp.env \
+  -v tgmcp-data:/import/data:ro -v /etc/tgmcp/tgmcp.json:/import/policy.json:ro -v tgmcp-http-data:/data \
+  tgmcp:<sha> account import work --from-data /import/data --policy /import/policy.json
+docker run --rm -v tgmcp-http-data:/data tgmcp:<sha> token add work-laptop --account work --preset imported
+```
+
+A Telegram session must not run in two places at once: after the import, keep the old container stopped. Rolling
+back is starting the old container again (its volume was not changed) after stopping the daemon.
+
+### Tokens and permissions
+
+A token is 32 random bytes (base64url), shown **once**; only its SHA-256 is stored in `/data/http-tokens.json` (mode
+0600) with its name, accounts, creation time, expiry, note and permissions. A **new token denies everything** until
+permissions are granted. Changes take effect on the **next request**, without a restart:
+
+```sh
+tgmcp token add laptop --account work --expires 2027-01-31 --note "my laptop" --preset readonly
+tgmcp token grant laptop --account work --file permissions.json   # or --preset none|readonly|imported
+tgmcp token bind laptop --account work,home                         # newly bound accounts start deny-all
+tgmcp token expire laptop 2027-03-31                                # or "never"
+tgmcp token show laptop                                             # effective policy per account
+tgmcp token list                                                    # accounts, expiry, last use
+tgmcp token revoke laptop
+```
+
+(`docker exec <daemon> /app/tgmcp token ...` while the daemon runs, or `docker run --rm -v <volume>:/data ...`.)
+`--expires 2027-01-31` means valid **through** that day (UTC); a full ISO 8601 time is used as is.
+
+Permissions are a policy object exactly like the policy file: `enabled`, `features`, `defaults`, `chats`, `deny`,
+`limits`, `contacts`, `join`, `addMember`, `folders`, `react`, `delete` (strictly validated, fail closed; `media` is
+refused, it is an account setting). Every MCP call is checked against the calling token's permissions on the account
+in the path, and its limits (`ratePerMinute`, `sendsPerMinute`, `newChatsPerDay`, `joinsPerHour`, ...) are counted
+per token. Presets: `none` (deny all), `readonly` (read and search in the chats the token already lists),
+`imported` (the account's imported policy file: today's rights). In the admin, the chat picker searches the account's
+chats by title, `@username` or id and adds a rule; rules can be removed one by one, or the whole object edited as
+JSON. Every change is written to the admin audit log with a before/after diff of the effective policy. The policy
+file of `serve` (`TGMCP_ConfigFile`) and the `TGMCP_<Section>__<Key>` policy overrides are **not** used by
+`serve-http` (only `TGMCP_ContactsAllow`, which stays environment-only).
+
+### Admin UI
+
+Listens on `TGMCP_AdminUrl`, default `http://127.0.0.1:8081` (a separate port; the MCP port never serves `/admin`, the
+admin port never serves `/mcp`). In a container set `TGMCP_AdminUrl=http://0.0.0.0:8081` and publish it on the
+host's loopback only (`-p 127.0.0.1:8788:8081`), then from your computer: `ssh -L 8788:127.0.0.1:8788 <host>` and open
+`http://localhost:8788/admin`. `TGMCP_AdminUrl=off` disables it.
+
+- **Credential**: `tgmcp admin set-password` (PBKDF2-SHA256, 600 000 iterations, in `/data/admin.json`, 0600) or
+  `tgmcp admin bootstrap-token` (a one-time login token, valid 1 hour, consumed on use; the UI then asks for a
+  password). No credential, no login.
+- **Session**: cookie `__Host-tgmcp_admin` (HttpOnly, Secure, SameSite=Strict, server-side, 30 min idle, 12 h max);
+  a CSRF token in every POST form; logins limited to 5 failures per 15 minutes per client and 30 overall.
+- **Pages**: accounts (status: logged in, session saved, needs login, login in progress, error; tokens; connect,
+  log in, disable/enable, remove with a typed confirmation), tokens (create with accounts, expiry and preset, the
+  token shown once; expiry, accounts, revoke; last use), permissions per token and account, audit log.
+- No scripts, no external resources (`Content-Security-Policy: default-src 'none'; style-src 'self'`), works on a
+  phone. Browsers accept the Secure cookie on `http://localhost`; anywhere else use HTTPS.
+
+**Audit.** `/data/admin-audit.jsonl` (0600) records admin and CLI actions (accounts, logins and their steps by name,
+tokens, permission diffs) and HTTP authentication failures, without token values, passwords, login inputs or client
+addresses. Tool calls stay in each account's `audit.jsonl`, now with the token name and the sha256 prefix of its
+effective policy.
+
+### Running it
 
 ```sh
 docker run -d --name tgmcp-http --restart unless-stopped \
-  --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --memory 384m --cpus 0.5 \
-  --env-file /etc/tgmcp/tgmcp.env \
-  -v /etc/tgmcp/tgmcp.json:/config/tgmcp.json:ro -v tgmcp-data:/data \
-  -p 127.0.0.1:8787:8080 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --memory 768m --cpus 1 \
+  --env-file /etc/tgmcp/tgmcp.env -e TGMCP_AdminUrl=http://0.0.0.0:8081 \
+  -v tgmcp-http-data:/data \
+  -p 127.0.0.1:8787:8080 -p 127.0.0.1:8788:8081 \
   tgmcp:<sha> serve-http
 curl -s http://127.0.0.1:8787/healthz     # "ok" (the only unauthenticated path)
 ```
 
-**3. Point Claude Code at it**, e.g. in `.mcp.json` or `~/.claude.json` (`${TGMCP_TOKEN}` is expanded from the
-environment, so the token stays out of the file):
+Point Claude Code at an account, e.g. in `.mcp.json` (`${TGMCP_TOKEN}` is expanded from the environment):
 
 ```json
 {
   "mcpServers": {
     "tg": {
       "type": "http",
-      "url": "http://127.0.0.1:8787/mcp",
+      "url": "http://127.0.0.1:8787/mcp/work",
       "headers": { "Authorization": "Bearer ${TGMCP_TOKEN}" }
     }
   }
 }
 ```
 
-or `claude mcp add --transport http tg http://127.0.0.1:8787/mcp --header "Authorization: Bearer $TGMCP_TOKEN"`.
+or `claude mcp add --transport http tg http://127.0.0.1:8787/mcp/work --header "Authorization: Bearer $TGMCP_TOKEN"`.
 Give each client its own token, so you can revoke one without the others and see who connected.
 
 **Settings** (environment only):
 
 | Variable | Meaning |
 |---|---|
-| `TGMCP_HttpUrl` | listen URL inside the container, default `http://0.0.0.0:8080` |
-| `TGMCP_HttpTokensFile` | tokens file, default `/data/http-tokens.json` |
+| `TGMCP_HttpUrl` | MCP listen URL inside the container, default `http://0.0.0.0:8080` |
+| `TGMCP_AdminUrl` | admin listen URL, default `http://127.0.0.1:8081`; must use another port; `off` disables the admin |
+| `TGMCP_DataDir` | data root, default `/data`: `accounts.json`, `accounts/<name>/`, `admin.json`, `admin-audit.jsonl` |
+| `TGMCP_HttpTokensFile` | tokens file, default `/data/http-tokens.json` (last use in `http-token-usage.json` next to it) |
 | `TGMCP_TrustedProxies` | comma-separated IPs/CIDRs of reverse proxies whose `X-Forwarded-For` is honoured (default: none, the header is ignored) |
+| `TGMCP_ContactsAllow` | as with `serve`; applies to every token whose permissions enable `contacts.mode` |
 
 **Authentication.** Every request except `GET /healthz` needs `Authorization: Bearer <token>`. The token's SHA-256 is
-compared with every stored hash in fixed time. Missing, unknown and revoked tokens all get the same bare `401` with
-`WWW-Authenticate: Bearer`. After 10 failures in a minute from one client address, that address gets `429` (with
-`Retry-After`) for the rest of the minute, even with a valid token. The client address is the TCP peer, unless the
-peer is listed in `TGMCP_TrustedProxies`; then it is the right-most `X-Forwarded-For` entry that is not a trusted
-proxy. Behind nginx on the host, the container sees the Docker bridge gateway (usually `172.17.0.1`) as the peer:
-set `TGMCP_TrustedProxies=172.17.0.1` and `proxy_set_header X-Forwarded-For $remote_addr;`, and turn off
-`proxy_buffering` for `/mcp` (responses may be event streams).
+compared with every stored hash in fixed time. Missing, unknown, revoked and expired tokens, tokens not bound to the
+account in the path, and unknown accounts all get the same bare `401` with `WWW-Authenticate: Bearer`; a disabled
+account answers `403`, an account in the middle of an admin login `503`. After 10 failures in a minute from one client
+address, that address gets `429` (with `Retry-After`) for the rest of the minute, even with a valid token. The client
+address is the TCP peer, unless the peer is listed in `TGMCP_TrustedProxies`; then it is the right-most
+`X-Forwarded-For` entry that is not a trusted proxy. Behind nginx on the host, the container sees the Docker bridge
+gateway (usually `172.17.0.1`) as the peer: set `TGMCP_TrustedProxies=172.17.0.1` and
+`proxy_set_header X-Forwarded-For $remote_addr;`, and turn off `proxy_buffering` for `/mcp/` (responses may be event
+streams).
 
-**Logs.** The server logs the token **name** (and client address) when a client sends `initialize`, and when a token
-is first used from an address (or again after 10 quiet minutes). It never logs tokens, `Authorization` headers or
-request bodies.
+**Logs.** The daemon logs the token **name**, account and client address when a client sends `initialize`, and when a
+token is first used from an address (or again after 10 quiet minutes). It never logs tokens, `Authorization` headers,
+request bodies or login inputs.
 
 **Sessions.** The transport is stateless: there is no `Mcp-Session-Id`, so there is no session to take over and
-nothing per-client to leak; each request is authenticated on its own. A client disconnecting never touches the shared
-TDLib client, which lives as long as the process.
+nothing per-client to leak; each request is authenticated on its own.
 
-**Channel events are off in HTTP mode.** `events.*` in the policy is ignored (a warning is logged) and the
-`claude/channel` capability is not declared. Reasons: (1) broadcasting every inbound message to every connected
-client would make several assistants react to the same message and reply more than once as the owner; (2) the
-catch-up state in `/data/events-state.json` is "delivered once", which has no meaning with many consumers; (3) every
-token holder would receive the content of every notified chat, widening the prompt-injection surface to remote
-clients; (4) a stateless transport has no channel to push on. Use `serve` (stdio) if you need channel events, or poll
-with `read_new`.
+**Channel events are off in HTTP mode.** `events.*` in permissions is ignored and the `claude/channel` capability is
+not declared. Reasons: (1) broadcasting every inbound message to every connected client would make several assistants
+react to the same message and reply more than once as the owner; (2) the catch-up state is "delivered once", which has
+no meaning with many consumers; (3) every token holder would receive the content of every notified chat, widening the
+prompt-injection surface to remote clients; (4) a stateless transport has no channel to push on. Use `serve` (stdio)
+if you need channel events, or poll with `read_new`.
 
-Owner commands that open TDLib (`login`, `approve`) need the server stopped, as with stdio: `docker stop tgmcp-http`,
-run the command, `docker start tgmcp-http`. `drafts`, `reject`, `config check` and `token` work at any time.
+**Drafts.** `"write": "draft"` works per token, but approving needs TDLib: stop the daemon, run
+`docker run --rm -it --env-file ... -e TGMCP_DataDir=/data/accounts/<name> -v <policy>:/config/tgmcp.json:ro -v tgmcp-http-data:/data tgmcp:<sha> approve <id>`
+(drafts of join, add-member and folder actions are re-checked against that policy file), then start the daemon. For
+unattended use prefer `"off"` or `"on"`.
 
 ## Configuration
 
@@ -410,7 +492,7 @@ Finding a chat id: the denial message for a chat contains its id and a ready-to-
 | `TGMCP_ContactsAllow` | phone numbers `send_message` may reach by `phone` (E.164, comma-separated). **Environment only**: refused in the file, validated, and redacted in `config check` (`+…67 (#hash)`) |
 | `TGMCP_DataDir` | data root, default `/data` (`tdlib/`, `files/`, `media/`, `audit.jsonl`) |
 | `TGMCP_AuditPath` | audit file, default `{DataDir}/audit.jsonl` |
-| `TGMCP_HttpUrl`, `TGMCP_HttpTokensFile`, `TGMCP_TrustedProxies` | `serve-http` only, see [HTTP mode](#http-mode) |
+| `TGMCP_HttpUrl`, `TGMCP_AdminUrl`, `TGMCP_HttpTokensFile`, `TGMCP_TrustedProxies` | `serve-http` only, see [HTTP mode](#http-mode) |
 | `TGMCP_<Section>__<Key>` | override for any policy key, e.g. `TGMCP_Enabled=false`, `TGMCP_Limits__MaxMediaMb=10`, `TGMCP_Media__Dir=/media` |
 
 ### Media on the host

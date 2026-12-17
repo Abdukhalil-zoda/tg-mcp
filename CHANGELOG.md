@@ -6,6 +6,30 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- `serve-http` serves **several Telegram accounts** from one daemon at `/mcp/<account>`: one TDLib client and data dir
+  (`/data/accounts/<name>/`) per account in one process, a manifest `/data/accounts.json`, `account
+  list|add|remove|disable|enable|import` and `login --account`. `account import` copies an existing single-account data
+  dir (read-only source, no new login) and turns its policy file into the permission preset `imported`.
+- Tokens are bound to accounts and carry an optional expiry (`--expires 2027-01-31` = valid through that UTC day), a
+  note, the last use (`http-token-usage.json`) and **their own permissions per account** in the policy schema (strictly
+  validated; a new token denies everything). Every call is checked against the calling token's permissions; limits are
+  per token; changes, revocation and expiry apply on the next request. `token add|list|show|revoke|expire|bind|grant`
+  with presets `none`, `readonly`, `imported`.
+- Admin UI at `/admin` on a separate listener (`TGMCP_AdminUrl`, default `http://127.0.0.1:8081`, `off` to disable):
+  accounts with status and a TDLib login flow (phone, code, 2FA; inputs never logged or stored), disable and remove
+  (typed confirmation, data moved aside), tokens (create with accounts, expiry and preset; token shown once; expiry,
+  accounts, revoke, last use), per-token permissions (presets, chat picker, rule removal, JSON editor) and the audit
+  log. Server-rendered, no scripts or external resources, phone-width layout. `admin set-password` (PBKDF2-SHA256) or
+  `admin bootstrap-token` (one-time, 1 h); `__Host-` session cookie (HttpOnly, Secure, SameSite=Strict), CSRF tokens
+  on every POST, login rate limit (5 per 15 min per client, 30 overall), strict CSP.
+- Admin audit log `/data/admin-audit.jsonl`: admin and CLI actions, permission changes with a before/after diff, HTTP
+  authentication failures; no token values, passwords, login inputs or client addresses. Tool audit records in HTTP
+  mode carry the token name and the sha256 prefix of its effective policy.
+
+### Changed
+- `serve-http` (unreleased) no longer serves `/mcp` with the policy file: it is multi-account only, ignores
+  `TGMCP_ConfigFile` and the `TGMCP_<Section>__<Key>` overrides, and starts without accounts or tokens (add them in the
+  admin or the CLI). Import a single-account setup with `account import`.
 - `serve-http`: MCP Streamable HTTP at `/mcp` (stateless) for many clients sharing one TDLib client. Named bearer
   tokens (`token add|list|revoke`; 32 random bytes shown once, SHA-256 stored in `/data/http-tokens.json`, 0600,
   re-read on change), fixed-time comparison, bare 401 + `WWW-Authenticate: Bearer`, 10 failures/min per client then
