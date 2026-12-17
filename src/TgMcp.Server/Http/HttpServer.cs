@@ -4,6 +4,9 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using ModelContextProtocol.AspNetCore;
+using ModelContextProtocol.Protocol;
 using TgMcp.Domain;
 using TgMcp.Server.Hosting;
 using TgMcp.Server.Mcp;
@@ -14,6 +17,7 @@ namespace TgMcp.Server.Http;
 /// <c>serve-http</c>: the same tools over MCP Streamable HTTP at <c>/mcp</c>, for many clients at once. One process
 /// owns TDLib; every session shares the same singletons (Telegram client, policy, rate limits, drafts, audit).
 /// Every request needs a bearer token (<see cref="BearerAuthMiddleware"/>); <c>/healthz</c> is open and says only "ok".
+/// The transport is stateless; the token name is logged on every <c>initialize</c> (a new client connection).
 /// Channel events are off in this mode (see README, «HTTP mode»).
 /// </summary>
 public static partial class HttpServer
@@ -24,11 +28,15 @@ public static partial class HttpServer
     /// <summary>Largest request body (tool arguments are small; media is passed by path).</summary>
     public const long MaxRequestBodyBytes = 1024 * 1024;
 
-    /// <summary>A configured builder: policy, tools, token auth and the MCP HTTP transport.</summary>
-    public static WebApplicationBuilder CreateBuilder(string[] args)
+    /// <summary>
+    /// A configured builder: policy, tools, token auth and the MCP HTTP transport. <paramref name="configure"/> (tests)
+    /// can add configuration sources before the HTTP settings are read.
+    /// </summary>
+    public static WebApplicationBuilder CreateBuilder(string[] args, Action<IConfigurationBuilder>? configure = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = args });
         Composition.ConfigureCommon(builder);
+        configure?.Invoke(builder.Configuration);
         var http = new HttpOptions();
         builder.Configuration.Bind(http);
         builder.Services.AddSingleton(http);
@@ -47,17 +55,20 @@ public static partial class HttpServer
         builder.Services.AddSingleton(sp => new ClientIpResolver(sp.GetRequiredService<HttpOptions>().TrustedProxies));
         builder.Services
             .AddMcpServer(o => McpSetup.Configure(o, channelEvents: false))
-            .WithHttpTransport(o =>
+            // Stateless: no Mcp-Session-Id, no per-session server state, nothing to hijack or leak between clients;
+            // every POST is authenticated on its own. Server-to-client pushes are impossible, which is fine: channel
+            // events are off in HTTP mode.
+            .WithHttpTransport(o => o.SessionMode = HttpServerSessionMode.Stateless)
+            .WithMessageFilters(f => f.AddIncomingFilter(next => (context, ct) =>
             {
-                o.ConfigureSessionOptions = (context, _, _) =>
+                if (context.JsonRpcMessage is JsonRpcRequest { Method: RequestMethods.Initialize })
                 {
-                    var services = context.RequestServices;
-                    var client = services.GetRequiredService<ClientIpResolver>()
-                        .Resolve(context.Connection.RemoteIpAddress, context.Request.Headers["X-Forwarded-For"]);
-                    LogSession(services.GetRequiredService<ILoggerFactory>().CreateLogger(typeof(HttpServer)), context.User.Identity?.Name ?? "?", client);
-                    return Task.CompletedTask;
-                };
-            })
+                    var user = context.User;
+                    LogSession(context.Services?.GetService<ILoggerFactory>()?.CreateLogger(typeof(HttpServer)) ?? NullLogger.Instance,
+                        user?.Identity?.Name ?? "?", user?.FindFirst(BearerAuthMiddleware.ClientClaim)?.Value ?? "unknown");
+                }
+                return next(context, ct);
+            }))
             .WithTools<TelegramTools>();
         return builder;
     }
@@ -105,7 +116,7 @@ public static partial class HttpServer
         return 0;
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "http: new MCP session for token '{Name}' from {Client}")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "http: new MCP client (initialize) with token '{Name}' from {Client}")]
     private static partial void LogSession(ILogger log, string name, string client);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "http: inbound events are enabled in the policy but are not delivered in HTTP mode (use `serve` on stdio for channel events)")]
