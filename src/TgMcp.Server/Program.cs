@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using TgMcp.Infrastructure.Telegram;
+using TgMcp.Server.Accounts;
+using TgMcp.Server.Admin;
 using TgMcp.Server.Cli;
 using TgMcp.Server.Hosting;
 using TgMcp.Server.Http;
@@ -11,12 +13,19 @@ const string Usage = """
     usage: tgmcp [command]
 
       serve           run the MCP server on stdio (default)
-      serve-http      run the MCP server over Streamable HTTP at /mcp for many clients (bearer tokens required;
-                      listens on TGMCP_HttpUrl, default http://0.0.0.0:8080; see README «HTTP mode»)
-      token add <name> | token list | token revoke <name>
+      serve-http      run the MCP server over Streamable HTTP for several accounts at /mcp/<account> (bearer tokens
+                      with per-account permissions; TGMCP_HttpUrl, default http://0.0.0.0:8080) and the admin UI at
+                      /admin on a separate listener (TGMCP_AdminUrl, default http://127.0.0.1:8081; "off" disables it).
+                      See README «HTTP mode».
+      token add|list|show|revoke|expire|bind|grant
                       manage serve-http tokens (TGMCP_HttpTokensFile, default /data/http-tokens.json);
-                      `add` prints the new token once, only its SHA-256 is stored
-      login           log in to Telegram interactively (owner only, needs a TTY)
+                      `add` prints the new token once, only its SHA-256 is stored. `tgmcp token` for details.
+      account list|add|remove|disable|enable|import
+                      manage serve-http accounts ({TGMCP_DataDir}/accounts.json). `tgmcp account` for details.
+      admin set-password | admin bootstrap-token
+                      the admin UI credential
+      login [--account <name>]
+                      log in to Telegram interactively (owner only, needs a TTY); --account: a serve-http account
       config check [file]
                       print the effective policy and exit (non-zero if invalid); never contacts Telegram
       drafts          list drafts waiting for approval
@@ -37,8 +46,35 @@ switch (command)
     case "serve-http":
         return await HttpServer.RunAsync(args[1..]).ConfigureAwait(false);
     case "token":
-        return TokenCommandsCli.Run(args[1..], new HttpTokenStore(HttpOptions.TokensFileFrom(Environment.GetEnvironmentVariables())), Console.Out, Console.Error);
-    case "login":
+        return TokenCommandsCli.Run(args[1..], CliActions(), Console.Out, Console.Error);
+    case "account":
+        return await AccountCommandsCli.RunAsync(args[1..], CliActions(), Console.Out, Console.Error).ConfigureAwait(false);
+    case "admin":
+    {
+        var env = Environment.GetEnvironmentVariables();
+        var data = HttpOptions.DataDirFrom(env);
+        var owner = new SystemOwnerConsole();
+        return AdminCommandsCli.Run(args[1..], new AdminCredentials(AdminCredentials.PathIn(data)), CliAudit(data), owner.AskSecret,
+            owner.IsInteractive, Console.In, Console.Out, Console.Error);
+    }
+    case "login" when args.Length == 3 && args[1] == "--account":
+    {
+        var store = new AccountStore(HttpOptions.DataDirFrom(Environment.GetEnvironmentVariables()));
+        if (store.Get(args[2]) is not { } account)
+        {
+            await Console.Error.WriteLineAsync($"login: no account named '{args[2]}' (see `tgmcp account list`)").ConfigureAwait(false);
+            return 2;
+        }
+        // The account's data dir (and key file, if it has its own) for this process only.
+        Environment.SetEnvironmentVariable("TGMCP_DataDir", store.AccountDir(account.Name));
+        if (account.DatabaseKeyFile is { } keyFile)
+        {
+            Environment.SetEnvironmentVariable("TGMCP_DatabaseKey", null);
+            Environment.SetEnvironmentVariable("TGMCP_DatabaseKeyFile", keyFile);
+        }
+        return await LoginAsync().ConfigureAwait(false);
+    }
+    case "login" when args.Length == 1:
         return await LoginAsync().ConfigureAwait(false);
     case "config" when args.Length > 1 && args[1] == "check":
         return ConfigCheckCommand.Run(Environment.GetEnvironmentVariables(), args.Length > 2 ? args[2] : null, Console.Out);
@@ -68,6 +104,16 @@ static async Task<int> ServeAsync(string[] rest)
     using var host = builder.Build();
     await host.RunAsync().ConfigureAwait(false);
     return 0;
+}
+
+static AdminAudit CliAudit(string dataDir) =>
+    new(Path.Combine(dataDir, "admin-audit.jsonl"), TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger<AdminAudit>.Instance);
+
+static AdminActions CliActions()
+{
+    var env = Environment.GetEnvironmentVariables();
+    var data = HttpOptions.DataDirFrom(env);
+    return new AdminActions(new HttpTokenStore(HttpOptions.TokensFileFrom(env)), new AccountStore(data), CliAudit(data), env);
 }
 
 static async Task<int> LoginAsync()
