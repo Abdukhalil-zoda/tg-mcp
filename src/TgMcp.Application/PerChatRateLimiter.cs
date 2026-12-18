@@ -24,6 +24,9 @@ public sealed class PerChatRateLimiter : ISendLimiter
         _time = time;
     }
 
+    /// <summary>True if a send to <paramref name="chatId"/> would be allowed now (nothing is taken).</summary>
+    public bool CanAcquire(long chatId) => !_buckets.TryGetValue(chatId, out var b) || b.CanAcquire();
+
     /// <inheritdoc />
     public bool TryAcquire(long chatId) => _buckets.GetOrAdd(chatId, _ => new TokenBucket(_perMinute, _time)).TryAcquire();
 }

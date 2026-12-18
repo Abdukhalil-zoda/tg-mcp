@@ -72,6 +72,9 @@ public sealed partial class AccountStore
     /// <summary>The imported policy preset of <paramref name="name"/> (written by <c>account import</c>).</summary>
     public string ImportedPolicyPath(string name) => Path.Combine(AccountDir(name), "imported-policy.json");
 
+    /// <summary>The account-level limits of <paramref name="name"/> (<see cref="AccountLimits"/>), shared by all its tokens.</summary>
+    public string LimitsPath(string name) => Path.Combine(AccountDir(name), AccountLimits.FileName);
+
     /// <summary>True for 1–32 characters: lower-case letters, digits, '_' or '-', starting with a letter or digit.</summary>
     public static bool IsValidName(string? name) => name is not null && NameRegex().IsMatch(name);
 

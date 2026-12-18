@@ -21,6 +21,7 @@ public sealed partial class AccountManager : IAsyncDisposable
     private readonly Lock _gate = new();
     private readonly Dictionary<string, AccountRuntime> _runtimes = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Task> _closing = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AccountBudget> _budgets = new(StringComparer.Ordinal);
     private (long, DateTime, DateTime)? _stamp;
     private IReadOnlyList<AccountEntry> _entries = [];
     private bool _loaded;
@@ -69,6 +70,23 @@ public sealed partial class AccountManager : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// The shared Telegram-side budget of an account (one per account and process, whatever happens to its runtime), or null
+    /// if there is no such account.
+    /// </summary>
+    public AccountBudget? Budget(string name)
+    {
+        Refresh();
+        lock (_gate)
+        {
+            if (_budgets.TryGetValue(name, out var b)) return b;
+            if (_entries.All(a => a.Name != name)) return null;
+            b = new AccountBudget(_store.AccountDir(name), _time, _loggers.CreateLogger("TgMcp.Account." + name));
+            _budgets[name] = b;
+            return b;
+        }
+    }
+
     /// <summary>The runtime if it already exists (does not create one).</summary>
     public AccountRuntime? ExistingRuntime(string name)
     {
@@ -94,6 +112,10 @@ public sealed partial class AccountManager : IAsyncDisposable
                 // Fail closed: no accounts are served until the manifest is fixed.
                 _entries = [];
                 LogUnreadable(_store.ManifestPath, e.Message);
+            }
+            foreach (var name in _budgets.Keys.ToList())
+            {
+                if (_entries.All(a => a.Name != name)) _budgets.Remove(name); // removed: its directory was moved aside
             }
             foreach (var (name, rt) in _runtimes.ToList())
             {

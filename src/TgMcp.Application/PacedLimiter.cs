@@ -28,6 +28,16 @@ public class PacedLimiter
         _day = new TokenBucket(perDay, TimeSpan.FromDays(1), time);
     }
 
+    /// <summary>The limit that would refuse a call now (nothing is taken), or <see cref="PaceLimit.None"/>.</summary>
+    public PaceLimit Check()
+    {
+        lock (_lock)
+        {
+            if (!_day.CanAcquire()) return PaceLimit.Day;
+            return _hour.CanAcquire() ? PaceLimit.None : PaceLimit.Hour;
+        }
+    }
+
     /// <summary>Takes one token from both buckets, or returns the limit that refused the call.</summary>
     public PaceLimit TryAcquire()
     {

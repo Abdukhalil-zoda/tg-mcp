@@ -114,7 +114,7 @@ public sealed partial class BearerAuthMiddleware
             Fail(context, client, "token not bound to this account");
             return;
         }
-        if (accountEntry.Disabled || _accounts.Runtime(account) is not { } runtime)
+        if (accountEntry.Disabled || _accounts.Runtime(account) is not { } runtime || _accounts.Budget(account) is not { } budget)
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -134,7 +134,7 @@ public sealed partial class BearerAuthMiddleware
             new Claim(ClaimTypes.NameIdentifier, entry.Name), new Claim(ClaimTypes.Name, entry.Name),
             new Claim(ClientClaim, client), new Claim(AccountClaim, account),
         ], AuthenticationType));
-        CallScope.Current = new CallContext(account, entry.Name, permissions, runtime);
+        CallScope.Current = new CallContext(account, entry.Name, permissions, runtime, budget);
         try
         {
             await _next(context).ConfigureAwait(false);

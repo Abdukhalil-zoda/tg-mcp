@@ -8,14 +8,20 @@ using TgMcp.Domain;
 namespace TgMcp.Server.Accounts;
 
 /// <summary>
-/// The effective permissions of one token on one account: the policy engine plus its own rate limiters (limits come from the
-/// token's permissions, so two tokens on one account have independent budgets).
+/// The permissions of one token on one account: the policy engine plus the token's own rate limiters (from the token's
+/// <c>limits</c>). The account's shared budget (<see cref="AccountBudget"/>) applies on top; both must have room.
 /// </summary>
 public sealed class PermissionSet
 {
-    internal PermissionSet(PolicyConfig config, TimeProvider time, PermissionSet? previous)
+    private readonly JsonElement? _raw;
+    private readonly IDictionary? _environment;
+    private (AccountLimits Caps, PolicyConfig View)? _view;
+
+    internal PermissionSet(PolicyConfig config, TimeProvider time, PermissionSet? previous, JsonElement? raw = null, IDictionary? environment = null)
     {
         Config = config;
+        _raw = raw;
+        _environment = environment;
         Policy = new PolicyEngine(config);
         // Keep the counters of an unchanged limit, so editing other permissions does not refill a budget.
         Rate = previous?.Config.RatePerMinute == config.RatePerMinute ? previous.Rate : new TokenBucket(config.RatePerMinute, time);
@@ -29,29 +35,45 @@ public sealed class PermissionSet
             ? previous.PublicSearches : new PublicSearchRateLimiter(config.PublicSearchesPerHour, time);
     }
 
-    /// <summary>The validated policy.</summary>
+    /// <summary>The token's validated policy (its hash is what the audit log records).</summary>
     public PolicyConfig Config { get; }
 
     /// <summary>The engine (holds folder membership for folder deny rules).</summary>
     public IPolicy Policy { get; }
 
     /// <summary>limits.ratePerMinute.</summary>
-    public IRateLimiter Rate { get; }
+    public TokenBucket Rate { get; }
 
     /// <summary>limits.sendsPerMinute.</summary>
-    public ISendLimiter Sends { get; }
+    public PerChatRateLimiter Sends { get; }
 
     /// <summary>limits.newChatsPerDay.</summary>
-    public INewChatLimiter NewChats { get; }
+    public NewChatRateLimiter NewChats { get; }
 
     /// <summary>limits.joinsPerHour/joinsPerDay.</summary>
-    public IJoinLimiter Joins { get; }
+    public JoinRateLimiter Joins { get; }
 
     /// <summary>limits.addsPerHour/addsPerDay.</summary>
-    public IAddMemberLimiter Adds { get; }
+    public AddMemberRateLimiter Adds { get; }
 
     /// <summary>limits.publicSearchesPerHour.</summary>
-    public IPublicSearchLimiter PublicSearches { get; }
+    public PublicSearchRateLimiter PublicSearches { get; }
+
+    /// <summary>
+    /// <see cref="Config"/> with every account-level limit lowered to the account's value where that is lower: what the tools
+    /// show in "limit reached" texts. Decisions still come from <see cref="Policy"/>; only limit values differ.
+    /// </summary>
+    public PolicyConfig ConfigWithCaps(AccountLimits? caps)
+    {
+        if (caps is null || !Config.IsValid) return Config;
+        var view = _view;
+        if (view is { } v && ReferenceEquals(v.Caps, caps)) return v.View;
+        var own = AccountLimits.FromConfig(Config);
+        var result = AccountLimits.Keys.All(k => own[k.Key] <= caps[k.Key]) ? Config : TokenPermissions.WithLimitCaps(_raw, caps, _environment);
+        if (!result.IsValid) result = Config;
+        _view = (caps, result);
+        return result;
+    }
 }
 
 /// <summary>
@@ -77,7 +99,7 @@ public sealed class PermissionCache
         var raw = permissions?.GetRawText() ?? "";
         var key = (token, account);
         if (_sets.TryGetValue(key, out var hit) && hit.Raw == raw) return hit.Set;
-        var set = new PermissionSet(TokenPermissions.Parse(permissions, _environment), _time, hit.Set);
+        var set = new PermissionSet(TokenPermissions.Parse(permissions, _environment), _time, hit.Set, permissions, _environment);
         _sets[key] = (raw, set);
         return set;
     }
@@ -98,7 +120,8 @@ public sealed class PermissionCache
 /// <param name="Token">The token's name.</param>
 /// <param name="Permissions">The token's effective permissions on the account.</param>
 /// <param name="Runtime">The account's services.</param>
-public sealed record CallContext(string Account, string Token, PermissionSet Permissions, AccountRuntime Runtime);
+/// <param name="Budget">The account's shared Telegram-side budgets (all tokens of the account count against it).</param>
+public sealed record CallContext(string Account, string Token, PermissionSet Permissions, AccountRuntime Runtime, AccountBudget Budget);
 
 /// <summary>The current <see cref="CallContext"/> (flows with the request's async context).</summary>
 public static class CallScope
@@ -125,7 +148,8 @@ public sealed class ScopedPolicy : IPolicy, IPolicyProxy
     public IPolicy Target => CallScope.Permissions.Policy;
 
     /// <inheritdoc />
-    public PolicyConfig Config => Target.Config;
+    /// <remarks>The token's policy with limit values capped by the account's (see <see cref="PermissionSet.ConfigWithCaps"/>).</remarks>
+    public PolicyConfig Config => CallScope.Current is { } c ? c.Permissions.ConfigWithCaps(c.Budget.Limits) : Target.Config;
 
     /// <inheritdoc />
     public bool NeedsFolders => Target.NeedsFolders;
@@ -170,18 +194,52 @@ public sealed class ScopedPolicy : IPolicy, IPolicyProxy
     public JoinDecision CheckFolders() => Target.CheckFolders();
 }
 
-/// <summary>The caller's limiters.</summary>
+/// <summary>
+/// The caller's limiters: the calling token's own limit AND the account's shared budget (<see cref="AccountBudget"/>) must
+/// both have room; one unit is taken from both or from neither, atomically per account.
+/// </summary>
 public sealed class ScopedLimiters : IRateLimiter, ISendLimiter, INewChatLimiter, IJoinLimiter, IAddMemberLimiter, IPublicSearchLimiter
 {
-    bool IRateLimiter.TryAcquire() => CallScope.Permissions.Rate.TryAcquire();
+    private static readonly string[] RateKeys = [AccountLimits.RatePerMinute];
+    private static readonly string[] SendKeys = [AccountLimits.SendsPerMinute];
+    private static readonly string[] NewChatKeys = [AccountLimits.NewChatsPerDay];
+    private static readonly string[] JoinKeys = [AccountLimits.JoinsPerDay, AccountLimits.JoinsPerHour];
+    private static readonly string[] AddKeys = [AccountLimits.AddsPerDay, AccountLimits.AddsPerHour];
+    private static readonly string[] SearchKeys = [AccountLimits.PublicSearchesPerHour];
 
-    bool ISendLimiter.TryAcquire(long chatId) => CallScope.Permissions.Sends.TryAcquire(chatId);
+    bool IRateLimiter.TryAcquire() => CallScope.Current is { } c
+        ? c.Budget.TryTake(RateKeys, null, () => c.Permissions.Rate.CanAcquire() ? null : RateKeys[0], () => c.Permissions.Rate.TryAcquire()) is null
+        : CallScope.Nobody.Rate.TryAcquire();
 
-    bool INewChatLimiter.TryAcquire() => CallScope.Permissions.NewChats.TryAcquire();
+    bool ISendLimiter.TryAcquire(long chatId) => CallScope.Current is { } c
+        ? c.Budget.TryTake(SendKeys, chatId, () => c.Permissions.Sends.CanAcquire(chatId) ? null : SendKeys[0], () => c.Permissions.Sends.TryAcquire(chatId)) is null
+        : CallScope.Nobody.Sends.TryAcquire(chatId);
 
-    PaceLimit IJoinLimiter.TryAcquire() => CallScope.Permissions.Joins.TryAcquire();
+    bool INewChatLimiter.TryAcquire() => CallScope.Current is { } c
+        ? c.Budget.TryTake(NewChatKeys, null, () => c.Permissions.NewChats.CanAcquire() ? null : NewChatKeys[0], () => c.Permissions.NewChats.TryAcquire()) is null
+        : CallScope.Nobody.NewChats.TryAcquire();
 
-    PaceLimit IAddMemberLimiter.TryAcquire() => CallScope.Permissions.Adds.TryAcquire();
+    PaceLimit IJoinLimiter.TryAcquire() => CallScope.Current is { } c
+        ? Paced(c.Budget, JoinKeys, c.Permissions.Joins)
+        : CallScope.Nobody.Joins.TryAcquire();
 
-    bool IPublicSearchLimiter.TryAcquire() => CallScope.Permissions.PublicSearches.TryAcquire();
+    PaceLimit IAddMemberLimiter.TryAcquire() => CallScope.Current is { } c
+        ? Paced(c.Budget, AddKeys, c.Permissions.Adds)
+        : CallScope.Nobody.Adds.TryAcquire();
+
+    bool IPublicSearchLimiter.TryAcquire() => CallScope.Current is { } c
+        ? c.Budget.TryTake(SearchKeys, null, () => c.Permissions.PublicSearches.CanAcquire() ? null : SearchKeys[0], () => c.Permissions.PublicSearches.TryAcquire()) is null
+        : CallScope.Nobody.PublicSearches.TryAcquire();
+
+    // keys = [day, hour]
+    private static PaceLimit Paced(AccountBudget budget, string[] keys, PacedLimiter own)
+    {
+        var refused = budget.TryTake(keys, null, () => own.Check() switch
+        {
+            PaceLimit.Day => keys[0],
+            PaceLimit.Hour => keys[1],
+            _ => null,
+        }, () => own.TryAcquire());
+        return refused is null ? PaceLimit.None : refused == keys[0] ? PaceLimit.Day : PaceLimit.Hour;
+    }
 }

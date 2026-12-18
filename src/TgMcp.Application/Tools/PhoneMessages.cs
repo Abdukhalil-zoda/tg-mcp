@@ -19,6 +19,9 @@ public sealed class NewChatRateLimiter : INewChatLimiter
     /// <summary>Creates the limiter.</summary>
     public NewChatRateLimiter(int perDay, TimeProvider time) => _bucket = new TokenBucket(perDay, TimeSpan.FromDays(1), time);
 
+    /// <summary>True if a token is available now (nothing is taken).</summary>
+    public bool CanAcquire() => _bucket.CanAcquire();
+
     /// <inheritdoc />
     public bool TryAcquire() => _bucket.TryAcquire();
 }

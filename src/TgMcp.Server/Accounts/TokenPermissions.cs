@@ -221,6 +221,20 @@ public static class TokenPermissions
         return ToElement(obj);
     }
 
+    /// <summary>
+    /// The policy of <paramref name="permissions"/> with every account-level limit set to the lower of the token's value and
+    /// <paramref name="caps"/> (the effective limit values when the account's shared budget is lower).
+    /// </summary>
+    public static PolicyConfig WithLimitCaps(JsonElement? permissions, AccountLimits caps, IDictionary? environment = null)
+    {
+        ArgumentNullException.ThrowIfNull(caps);
+        var own = AccountLimits.FromConfig(Parse(permissions, environment));
+        var obj = Mutable(permissions);
+        var limits = Child(obj, "limits");
+        foreach (var k in AccountLimits.Keys) limits[Key(limits, k.Key)] = Math.Min(own[k.Key], caps[k.Key]);
+        return Parse(ToElement(obj), environment);
+    }
+
     /// <summary>Lines removed and added between two effective policies (<see cref="PolicyConfig.Normalized"/>, secret-free).</summary>
     public static (IReadOnlyList<string> Removed, IReadOnlyList<string> Added) Diff(PolicyConfig before, PolicyConfig after)
     {
