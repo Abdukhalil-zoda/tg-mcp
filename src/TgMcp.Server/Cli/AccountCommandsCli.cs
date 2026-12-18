@@ -19,13 +19,19 @@ public static class AccountCommandsCli
                tgmcp account remove <name> --yes                  (data moved to accounts/.removed/, nothing deleted)
                tgmcp account import <name> --from-data <dir> [--policy <file>] [--database-key-file <path>]
                    copies an existing single-account data dir (TDLib session, drafts, sent-log) into accounts/<name>/
-                   without changing the source, and turns the policy file into the preset "imported" for tokens
+                   without changing the source, and turns the policy file into the preset "imported" for tokens;
+                   the policy's limits become the account limits
+               tgmcp account limits <name> [--set key=value[,key=value...]]
+                   shows or changes the account limits: Telegram-side budgets shared by ALL tokens of the account
+                   (a token's own limits are a lower cap on top). Keys: ratePerMinute, sendsPerMinute, newChatsPerDay,
+                   joinsPerHour, joinsPerDay, addsPerHour, addsPerDay, publicSearchesPerHour
         """;
 
     /// <summary>Files of a single-account data dir that are not copied by <c>import</c> (daemon-wide state).</summary>
     public static readonly IReadOnlySet<string> NotImported = new HashSet<string>(StringComparer.Ordinal)
     {
         "http-tokens.json", "http-token-usage.json", "accounts.json", "accounts", "admin.json", "admin-audit.jsonl",
+        AccountLimits.FileName, AccountBudget.StateFileName,
     };
 
     /// <summary>Runs one account command; returns the process exit code.</summary>
@@ -85,6 +91,23 @@ public static class AccountCommandsCli
                     a.Only("from-data", "policy", "database-key-file");
                     Import(actions, a.Positional[0], from, a.Get("policy"), a.Get("database-key-file"), output);
                     return 0;
+                case "limits" when a.Positional.Count == 1:
+                {
+                    a.Only("set");
+                    var name = a.Positional[0];
+                    AccountLimits shown;
+                    if (a.Get("set") is { } set)
+                    {
+                        var (before, after) = actions.SetAccountLimits("cli", name, CliArgs.List(set).Select(AccountLimits.ParseAssignment));
+                        foreach (var k in AccountLimits.Keys.Where(k => before[k.Key] != after[k.Key]))
+                            output.WriteLine($"{k.Key}: {before[k.Key]} -> {after[k.Key]}");
+                        shown = after;
+                    }
+                    else shown = actions.AccountLimitsOf(name);
+                    output.WriteLine($"account '{name}' limits (shared by all its tokens; a token's own limits are a lower cap):");
+                    foreach (var k in AccountLimits.Keys) output.WriteLine($"  {k.Key,-22} {shown[k.Key],6}   {k.Help}");
+                    return 0;
+                }
                 default:
                     error.WriteLine(Usage);
                     return 2;
@@ -123,6 +146,7 @@ public static class AccountCommandsCli
         store.Add(name, "imported", e => e with { MediaDir = mediaDir, MediaHostDir = mediaHostDir, DatabaseKeyFile = databaseKeyFile });
         var dest = store.AccountDir(name);
         long files = 0;
+        AccountLimits limits;
         try
         {
             foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())
@@ -132,6 +156,9 @@ public static class AccountCommandsCli
             }
             if (permissions is { } p)
                 JsonFiles.WriteAtomic(store.ImportedPolicyPath(name), s => JsonSerializer.Serialize(s, p, new JsonSerializerOptions { WriteIndented = true }));
+            // The account's shared budgets start at the imported policy's limits (the old single-account behaviour).
+            limits = permissions is null ? AccountLimits.Defaults : AccountLimits.FromConfig(TokenPermissions.Parse(permissions, actions.Environment));
+            limits.Save(store.LimitsPath(name));
         }
         catch
         {
@@ -145,11 +172,13 @@ public static class AccountCommandsCli
             ["policy_imported"] = permissions is not null,
             ["policy_sha256"] = permissions is null ? null : TokenPermissions.ShortSha(TokenPermissions.Parse(permissions, actions.Environment)),
             ["media_dir"] = mediaDir,
+            ["limits"] = limits.ToDictionary(),
         });
         output.WriteLine($"account '{name}' imported: {files} file(s) copied from {source} to {dest} (the source was not changed)");
         output.WriteLine(permissions is null
             ? "no policy imported: new tokens start deny-all"
             : $"policy imported as preset \"imported\"; give a token today's rights with: tgmcp token add <name> --account {name} --preset imported");
+        output.WriteLine($"account limits (shared by all tokens of '{name}'): {limits}");
         if (mediaDir is not null) output.WriteLine($"media.dir {mediaDir} is now an account setting (mount it at the same path in the serve-http container)");
         output.WriteLine("Do not start the old single-account container again while serve-http serves this account: one Telegram session must not run in two places.");
     }

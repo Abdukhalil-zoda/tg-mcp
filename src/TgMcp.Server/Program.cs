@@ -20,7 +20,7 @@ const string Usage = """
       token add|list|show|revoke|expire|bind|grant
                       manage serve-http tokens (TGMCP_HttpTokensFile, default /data/http-tokens.json);
                       `add` prints the new token once, only its SHA-256 is stored. `tgmcp token` for details.
-      account list|add|remove|disable|enable|import
+      account list|add|remove|disable|enable|import|limits
                       manage serve-http accounts ({TGMCP_DataDir}/accounts.json). `tgmcp account` for details.
       admin set-password | admin bootstrap-token
                       the admin UI credential

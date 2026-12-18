@@ -138,12 +138,52 @@ public sealed class AdminActions
         return diff;
     }
 
-    /// <summary>Adds an account (empty data dir; log in next).</summary>
+    /// <summary>Adds an account (empty data dir with the default account limits; log in next).</summary>
     public AccountEntry AddAccount(string actor, string name, string? note)
     {
         var entry = _accounts.Add(name, note);
-        _audit.Write(actor, "account.add", new Dictionary<string, object?> { ["account"] = name });
+        AccountLimits.Defaults.Save(_accounts.LimitsPath(name));
+        _audit.Write(actor, "account.add", new Dictionary<string, object?> { ["account"] = name, ["limits"] = AccountLimits.Defaults.ToDictionary() });
         return entry;
+    }
+
+    /// <summary>The account-level limits of <paramref name="account"/> (defaults if it has no limits file yet).</summary>
+    public AccountLimits AccountLimitsOf(string account)
+    {
+        if (_accounts.Get(account) is null) throw new ArgumentException($"no account named '{account}'");
+        return AccountLimits.Load(_accounts.LimitsPath(account));
+    }
+
+    /// <summary>
+    /// Changes account-level limits (shared by every token of the account; effective on the next call, counters keep what was
+    /// used) and audits the values before and after. Returns both.
+    /// </summary>
+    public (AccountLimits Before, AccountLimits After) SetAccountLimits(string actor, string account, IEnumerable<KeyValuePair<string, int>> changes)
+    {
+        ArgumentNullException.ThrowIfNull(changes);
+        if (_accounts.Get(account) is null) throw new ArgumentException($"no account named '{account}'");
+        var path = _accounts.LimitsPath(account);
+        AccountLimits before;
+        try
+        {
+            before = AccountLimits.Load(path);
+        }
+        catch (InvalidDataException)
+        {
+            // A broken file is replaced from the defaults (the audit record says so).
+            before = AccountLimits.Defaults;
+            _audit.Write(actor, "account.limits_reset", new Dictionary<string, object?> { ["account"] = account });
+        }
+        var after = before.With(changes);
+        after.Save(path);
+        _audit.Write(actor, "account.limits", new Dictionary<string, object?>
+        {
+            ["account"] = account,
+            ["changed"] = AccountLimits.Keys.Where(k => before[k.Key] != after[k.Key]).Select(k => k.Key).ToList(),
+            ["before"] = before.ToDictionary(),
+            ["after"] = after.ToDictionary(),
+        });
+        return (before, after);
     }
 
     /// <summary>Disables or enables an account; a disabled account's TDLib client is closed.</summary>
