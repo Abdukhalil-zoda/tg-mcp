@@ -12,8 +12,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
   dir (read-only source, no new login) and turns its policy file into the permission preset `imported`.
 - Tokens are bound to accounts and carry an optional expiry (`--expires 2027-01-31` = valid through that UTC day), a
   note, the last use (`http-token-usage.json`) and **their own permissions per account** in the policy schema (strictly
-  validated; a new token denies everything). Every call is checked against the calling token's permissions; limits are
-  per token; changes, revocation and expiry apply on the next request. `token add|list|show|revoke|expire|bind|grant`
+  validated; a new token denies everything). Every call is checked against the calling token's permissions; its limits are
+  a lower cap on the account's shared budget; changes, revocation and expiry apply on the next request. `token add|list|show|revoke|expire|bind|grant`
   with presets `none`, `readonly`, `imported`.
 - Admin UI at `/admin` on a separate listener (`TGMCP_AdminUrl`, default `http://127.0.0.1:8081`, `off` to disable):
   accounts with status and a TDLib login flow (phone, code, 2FA; inputs never logged or stored), disable and remove
@@ -22,6 +22,15 @@ and the project uses [Semantic Versioning](https://semver.org/).
   log. Server-rendered, no scripts or external resources, phone-width layout. `admin set-password` (PBKDF2-SHA256) or
   `admin bootstrap-token` (one-time, 1 h); `__Host-` session cookie (HttpOnly, Secure, SameSite=Strict), CSRF tokens
   on every POST, login rate limit (5 per 15 min per client, 30 overall), strict CSP.
+- **Account limits**: every Telegram-side budget (`ratePerMinute`, `sendsPerMinute` per chat, `newChatsPerDay`,
+  `joinsPerHour`/`joinsPerDay`, `addsPerHour`/`addsPerDay`, `publicSearchesPerHour`) is counted per account and shared
+  by all its tokens, so two tokens no longer get twice the account's budget; a token's own limits are a lower cap
+  (both must have room, taken atomically). Settings in `accounts/<name>/limits.json` (import: the policy's limits;
+  add: defaults), counters in `limits-state.json` survive restarts. Edit in the admin (account → Limits, CSRF, audited
+  before/after) or `tgmcp account limits <name> [--set key=value,...]`.
+- Admin behind a TLS reverse proxy: `X-Forwarded-Proto`/`X-Forwarded-For` honoured only from `TGMCP_TrustedProxies`
+  (login limit per real client; plain http from a trusted proxy refused). README has an nginx example (`/mcp/`
+  unbuffered with long timeouts, `/admin` to the admin listener, everything else 404).
 - Admin audit log `/data/admin-audit.jsonl`: admin and CLI actions, permission changes with a before/after diff, HTTP
   authentication failures; no token values, passwords, login inputs or client addresses. Tool audit records in HTTP
   mode carry the token name and the sha256 prefix of its effective policy.

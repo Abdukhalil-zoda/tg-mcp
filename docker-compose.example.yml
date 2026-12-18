@@ -41,7 +41,8 @@ services:
       - ./tgmcp.env
     environment:
       TGMCP_AdminUrl: "http://0.0.0.0:8081"   # admin UI; published on the host's loopback only (below)
-    #   TGMCP_TrustedProxies: "172.17.0.1"    # only if a reverse proxy on the host forwards X-Forwarded-For
+    #   TGMCP_TrustedProxies: "172.18.0.1"    # only behind a reverse proxy on the host: the gateway of this compose
+    #                                         # network as seen from the container (README «Behind a public HTTPS reverse proxy»)
     ports:
       # Loopback only. Put a TLS-terminating reverse proxy in front of 8787 before exposing it beyond this host.
       - "127.0.0.1:8787:8080"   # MCP: /mcp/<account>

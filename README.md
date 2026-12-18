@@ -254,7 +254,9 @@ directory (`Can't lock file /data/tdlib/td.binlog`). `serve-http` instead runs *
 
 > **Warning.** Whoever holds a token acts as the account owner within that token's permissions. The daemon speaks
 > plain HTTP: publish it on `127.0.0.1` only, and put a TLS-terminating reverse proxy (e.g. nginx) in front of it
-> **before** exposing it beyond the host. Never expose the admin listener; reach it through an SSH tunnel.
+> **before** exposing it beyond the host. Prefer reaching the admin listener through an SSH tunnel; if it goes behind
+> the public proxy, serve it over HTTPS only and add access control in the proxy (see
+> [Behind a public HTTPS reverse proxy](#behind-a-public-https-reverse-proxy-nginx)).
 
 ### Accounts
 
@@ -309,13 +311,41 @@ tgmcp token revoke laptop
 Permissions are a policy object exactly like the policy file: `enabled`, `features`, `defaults`, `chats`, `deny`,
 `limits`, `contacts`, `join`, `addMember`, `folders`, `react`, `delete` (strictly validated, fail closed; `media` is
 refused, it is an account setting). Every MCP call is checked against the calling token's permissions on the account
-in the path, and its limits (`ratePerMinute`, `sendsPerMinute`, `newChatsPerDay`, `joinsPerHour`, ...) are counted
-per token. Presets: `none` (deny all), `readonly` (read and search in the chats the token already lists),
+in the path. Its `limits` (`ratePerMinute`, `sendsPerMinute`, `newChatsPerDay`, `joinsPerHour`, ...) are the token's
+own **lower cap**; the Telegram-side budget itself belongs to the account and is shared by all its tokens (see
+[Account limits](#account-limits)). Presets: `none` (deny all), `readonly` (read and search in the chats the token already lists),
 `imported` (the account's imported policy file: today's rights). In the admin, the chat picker searches the account's
 chats by title, `@username` or id and adds a rule; rules can be removed one by one, or the whole object edited as
 JSON. Every change is written to the admin audit log with a before/after diff of the effective policy. The policy
 file of `serve` (`TGMCP_ConfigFile`) and the `TGMCP_<Section>__<Key>` policy overrides are **not** used by
 `serve-http` (only `TGMCP_ContactsAllow`, which stays environment-only).
+
+### Account limits
+
+Telegram sees one account, not tokens, so every Telegram-side budget is counted **per account** and shared by all
+tokens bound to it: two clients on one account together get exactly the account's budget, never twice. A call needs
+room in **both** the account's budget and the calling token's own `limits`; one unit is taken from both or from
+neither, atomically (two concurrent calls cannot both take the last unit).
+
+| Key | Counted | Default |
+|---|---|---|
+| `ratePerMinute` | every tool call, per minute | `30` |
+| `sendsPerMinute` | sends, reactions, forwards, pins, per chat per minute | `10` |
+| `newChatsPerDay` | messages to new people by phone per 24 h | `3` |
+| `joinsPerHour` / `joinsPerDay` | `join_chat`, `join_chat_folder` | `5` / `20` |
+| `addsPerHour` / `addsPerDay` | `add_member` | `5` / `20` |
+| `publicSearchesPerHour` | `search_public` | `20` |
+
+- Settings: `/data/accounts/<name>/limits.json` (0600). `account add` writes the defaults, `account import --policy`
+  the imported policy's `limits` (today's single-account values). Change them in the admin (account → *Limits…*) or
+  with `tgmcp account limits <name> [--set newChatsPerDay=2,joinsPerDay=10]`; every change is audited
+  (`account.limits`, before/after). The daemon re-reads the file on the next call; what was already used stays used
+  (3 of 5 used, lowered to 4: 1 left).
+- Counters: `/data/accounts/<name>/limits-state.json` (0600), written after every counted call, so a restart does not
+  refill the budgets. A missing file starts full; an unreadable one starts **empty** and refills from then (fail
+  closed). An invalid `limits.json` refuses every rate-limited call of the account until it is fixed.
+- "Limit reached" texts show the effective (lower) value. Other limits (`maxMessagesPerCall`, `maxMediaMb`,
+  `listChats`, `mediaRetentionDays`) stay per token.
 
 ### Admin UI
 
@@ -330,10 +360,14 @@ host's loopback only (`-p 127.0.0.1:8788:8081`), then from your computer: `ssh -
 - **Session**: cookie `__Host-tgmcp_admin` (HttpOnly, Secure, SameSite=Strict, server-side, 30 min idle, 12 h max);
   a CSRF token in every POST form; logins limited to 5 failures per 15 minutes per client and 30 overall.
 - **Pages**: accounts (status: logged in, session saved, needs login, login in progress, error; tokens; connect,
-  log in, disable/enable, remove with a typed confirmation), tokens (create with accounts, expiry and preset, the
+  log in, disable/enable, remove with a typed confirmation, account limits with what is left now), tokens (create with accounts, expiry and preset, the
   token shown once; expiry, accounts, revoke; last use), permissions per token and account, audit log.
 - No scripts, no external resources (`Content-Security-Policy: default-src 'none'; style-src 'self'`), works on a
   phone. Browsers accept the Secure cookie on `http://localhost`; anywhere else use HTTPS.
+- Behind a reverse proxy listed in `TGMCP_TrustedProxies`, the admin takes the scheme from `X-Forwarded-Proto` and the
+  client address (login limit) from `X-Forwarded-For`; from any other peer both headers are ignored. A trusted proxy
+  that reports `X-Forwarded-Proto: http` gets `403` (the `__Host-` Secure cookies and passwords need HTTPS). Requests
+  without the headers (SSH tunnel to the loopback port) work as before.
 
 **Audit.** `/data/admin-audit.jsonl` (0600) records admin and CLI actions (accounts, logins and their steps by name,
 tokens, permission diffs) and HTTP authentication failures, without token values, passwords, login inputs or client
@@ -377,7 +411,7 @@ Give each client its own token, so you can revoke one without the others and see
 | `TGMCP_AdminUrl` | admin listen URL, default `http://127.0.0.1:8081`; must use another port; `off` disables the admin |
 | `TGMCP_DataDir` | data root, default `/data`: `accounts.json`, `accounts/<name>/`, `admin.json`, `admin-audit.jsonl` |
 | `TGMCP_HttpTokensFile` | tokens file, default `/data/http-tokens.json` (last use in `http-token-usage.json` next to it) |
-| `TGMCP_TrustedProxies` | comma-separated IPs/CIDRs of reverse proxies whose `X-Forwarded-For` is honoured (default: none, the header is ignored) |
+| `TGMCP_TrustedProxies` | comma-separated IPs/CIDRs of reverse proxies whose `X-Forwarded-For` (MCP and admin) and `X-Forwarded-Proto` (admin) are honoured (default: none, the headers are ignored) |
 | `TGMCP_ContactsAllow` | as with `serve`; applies to every token whose permissions enable `contacts.mode` |
 
 **Authentication.** Every request except `GET /healthz` needs `Authorization: Bearer <token>`. The token's SHA-256 is
@@ -389,7 +423,89 @@ address is the TCP peer, unless the peer is listed in `TGMCP_TrustedProxies`; th
 `X-Forwarded-For` entry that is not a trusted proxy. Behind nginx on the host, the container sees the Docker bridge
 gateway (usually `172.17.0.1`) as the peer: set `TGMCP_TrustedProxies=172.17.0.1` and
 `proxy_set_header X-Forwarded-For $remote_addr;`, and turn off `proxy_buffering` for `/mcp/` (responses may be event
-streams).
+streams); a full example is below.
+
+### Behind a public HTTPS reverse proxy (nginx)
+
+nginx on the same host terminates TLS for a public name and forwards `/mcp/` to the MCP port and `/admin` to the admin
+port; everything else (including `/healthz`) answers `404`. The container keeps publishing on `127.0.0.1` only. Run the
+daemon with the proxy's address as seen **from inside the container** in `TGMCP_TrustedProxies`: with ports published
+by Docker that is the bridge gateway (default bridge `172.17.0.1`; check with
+`docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}'`, or look at the `from <address>` in the log
+line of one request through the proxy):
+
+```sh
+docker run -d --name tgmcp-http --restart unless-stopped \
+  --read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --memory 768m --cpus 1 \
+  --env-file /etc/tgmcp/tgmcp.env \
+  -e TGMCP_AdminUrl=http://0.0.0.0:8081 -e TGMCP_TrustedProxies=172.17.0.1 \
+  -v tgmcp-http-data:/data \
+  -p 127.0.0.1:8787:8080 -p 127.0.0.1:8788:8081 \
+  tgmcp:<sha> serve-http
+```
+
+```nginx
+# /etc/nginx/sites-available/tgmcp  (example; mcp.example.org is a placeholder)
+server {
+    listen 80;
+    listen [::]:80;
+    server_name mcp.example.org;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
+    server_name mcp.example.org;
+
+    ssl_certificate     /etc/letsencrypt/live/mcp.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/mcp.example.org/privkey.pem;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    # Never log the bearer token (the default "combined" format does not log headers; keep it that way).
+    client_max_body_size 1m;          # the daemon refuses bodies over 1 MB anyway
+
+    # MCP Streamable HTTP: answers may be event streams (SSE), so no buffering and long timeouts.
+    location /mcp/ {
+        proxy_pass http://127.0.0.1:8787;      # no URI part: /mcp/<account> is passed unchanged
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;   # overwrite, never append what the client sent
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_request_buffering off;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        chunked_transfer_encoding on;
+    }
+
+    # Admin UI on its own listener. Add access control here (allow-list or a VPN); it has its own login on top.
+    location = /admin { return 301 /admin/accounts; }
+    location /admin/ {
+        # allow 203.0.113.0/24;   # e.g. the owner's addresses
+        # deny all;
+        proxy_pass http://127.0.0.1:8788;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;    # a TDLib login step can take a while
+    }
+
+    location / { return 404; }
+}
+```
+
+Clients then use `https://mcp.example.org/mcp/<account>` with their bearer token. Checks after `nginx -t && systemctl
+reload nginx`: `curl -si https://mcp.example.org/healthz` → `404` (not exposed); `curl -si -X POST
+https://mcp.example.org/mcp/<account>` → `401` with `WWW-Authenticate: Bearer`; the admin login page loads over
+`https://…/admin/login` and logging in sets the `__Host-tgmcp_admin` cookie. If the daemon log shows the proxy's
+address instead of the real client (`token '…' in use … from 172.17.0.1`), `TGMCP_TrustedProxies` does not match the
+peer the container sees.
 
 **Logs.** The daemon logs the token **name**, account and client address when a client sends `initialize`, and when a
 token is first used from an address (or again after 10 quiet minutes). It never logs tokens, `Authorization` headers,
