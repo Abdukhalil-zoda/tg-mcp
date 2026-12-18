@@ -50,6 +50,13 @@ public sealed class ClientIpResolver
         return current.ToString();
     }
 
+    /// <summary>True if <paramref name="peer"/> is a configured reverse proxy (its X-Forwarded-* headers may be used).</summary>
+    public bool IsTrustedProxy(IPAddress peer)
+    {
+        ArgumentNullException.ThrowIfNull(peer);
+        return IsTrusted(Normalize(peer));
+    }
+
     private bool IsTrusted(IPAddress ip) => _trusted.Any(n => n.Contains(ip));
 
     private static IPAddress Normalize(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;

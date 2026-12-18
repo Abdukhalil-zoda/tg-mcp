@@ -85,6 +85,7 @@ public static partial class AdminApp
             h.CacheControl = "no-store";
             await next(ctx).ConfigureAwait(false);
         });
+        app.Use((ctx, next) => Forwarded(ctx, next, admin));
         app.Use((ctx, next) => Gate(ctx, next, admin));
 
         app.MapGet("/", (RequestDelegate)(ctx => SeeOther(ctx, "/admin/accounts")));
@@ -107,6 +108,8 @@ public static partial class AdminApp
         app.MapPost("/admin/accounts/{a}/enable", (RequestDelegate)(ctx => SetDisabledAsync(ctx, admin, false)));
         app.MapGet("/admin/accounts/{a}/remove", (RequestDelegate)(ctx => RemovePage(ctx, admin, null)));
         app.MapPost("/admin/accounts/{a}/remove", (RequestDelegate)(ctx => RemoveAccountAsync(ctx, admin)));
+        app.MapGet("/admin/accounts/{a}/limits", (RequestDelegate)(ctx => LimitsPage(ctx, admin)));
+        app.MapPost("/admin/accounts/{a}/limits", (RequestDelegate)(ctx => SetLimitsAsync(ctx, admin)));
         app.MapGet("/admin/accounts/{a}/login", (RequestDelegate)(ctx => AccountLoginPage(ctx, admin, null, null)));
         app.MapPost("/admin/accounts/{a}/login/start", (RequestDelegate)(ctx => AccountLoginAsync(ctx, admin, "start")));
         app.MapPost("/admin/accounts/{a}/login/submit", (RequestDelegate)(ctx => AccountLoginAsync(ctx, admin, "submit")));
@@ -125,6 +128,39 @@ public static partial class AdminApp
     }
 
     // ------------------------------------------------------------------ plumbing
+
+    /// <summary>
+    /// Behind a TLS-terminating reverse proxy (nginx on the same host): <c>X-Forwarded-Proto</c> and <c>X-Forwarded-For</c> are
+    /// honoured only when the TCP peer is in TGMCP_TrustedProxies (<see cref="ClientIpResolver"/>); from anyone else they are
+    /// ignored. A trusted proxy that says the browser used plain http is refused: the <c>__Host-</c> Secure cookies would not be
+    /// kept by the browser, and credentials must not cross the network in clear. No header (SSH tunnel) is plain loopback use.
+    /// </summary>
+    private static Task Forwarded(HttpContext ctx, RequestDelegate next, AdminContext admin)
+    {
+        var request = ctx.Request;
+        var peer = ctx.Connection.RemoteIpAddress;
+        if (peer is not null && admin.Ips.IsTrustedProxy(peer))
+        {
+            var proto = request.Headers["X-Forwarded-Proto"].ToString().Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).LastOrDefault();
+            if (proto is not null)
+            {
+                if (!proto.Equals("https", StringComparison.OrdinalIgnoreCase))
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    ctx.Response.ContentType = "text/plain; charset=utf-8";
+                    return ctx.Response.WriteAsync("The admin is served over HTTPS only.", ctx.RequestAborted);
+                }
+                request.Scheme = "https";
+            }
+        }
+        ctx.Items[ClientKey] = admin.Ips.Resolve(peer, request.Headers["X-Forwarded-For"]);
+        return next(ctx);
+    }
+
+    /// <summary>The resolved client address of the request (real client behind a trusted proxy), for rate limits and logs.</summary>
+    internal static string Client(HttpContext ctx) => ctx.Items[ClientKey] as string ?? "unknown";
+
+    private const string ClientKey = "tgmcp:admin-client";
 
     private static async Task Gate(HttpContext ctx, RequestDelegate next, AdminContext admin)
     {
@@ -236,7 +272,7 @@ public static partial class AdminApp
 
     private static async Task LoginAsync(HttpContext ctx, AdminContext admin, ILogger log)
     {
-        var client = admin.Ips.Resolve(ctx.Connection.RemoteIpAddress, ctx.Request.Headers["X-Forwarded-For"]);
+        var client = Client(ctx);
         if ((admin.PerClient.BlockedFor(client) ?? admin.Global.BlockedFor("*")) is { } wait)
         {
             ctx.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(wait.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
@@ -352,6 +388,7 @@ public static partial class AdminApp
                     actions.Append(Form($"/admin/accounts/{a.Name}/disable", s, "<button type=\"submit\">Disable</button>", "inline"));
                 }
                 else actions.Append(Form($"/admin/accounts/{a.Name}/enable", s, "<button type=\"submit\">Enable</button>", "inline"));
+                actions.Append($" <a href=\"/admin/accounts/{a.Name}/limits\">Limits…</a>");
                 actions.Append($" <a href=\"/admin/accounts/{a.Name}/remove\">Remove…</a>");
                 sb.Append("<tr>")
                   .Append(Td("Account", $"<strong>{E(a.Name)}</strong><br><span class=\"muted\">/mcp/{E(a.Name)}{(a.Note is null ? "" : " · " + E(a.Note))}</span>"))
@@ -363,7 +400,7 @@ public static partial class AdminApp
             }
             sb.Append("</tbody></table>");
         }
-        sb.Append("<p class=\"muted\">Permissions are set per token (Tokens page). An account has no policy of its own; an imported policy file is kept only as the preset \"imported\".</p>");
+        sb.Append("<p class=\"muted\">Permissions are set per token (Tokens page). An account has no policy of its own (an imported policy file is kept only as the preset \"imported\"), but it has <strong>limits</strong>: Telegram-side budgets shared by all its tokens.</p>");
         sb.Append("<div class=\"card\"><h2>Add account</h2>").Append(Form("/admin/accounts/add", s,
             "<label>Name (a-z, 0-9, '_' or '-'; becomes /mcp/&lt;name&gt;)<input type=\"text\" name=\"name\" required pattern=\"[a-z0-9][a-z0-9_-]{0,31}\" autocomplete=\"off\"></label>"
             + "<label>Note (optional)<input type=\"text\" name=\"note\" maxlength=\"200\" autocomplete=\"off\"></label>"
@@ -408,6 +445,64 @@ public static partial class AdminApp
             return;
         }
         await Back(ctx, "/admin/accounts", ok: disabled ? $"{a} disabled (its Telegram client is closed; MCP calls get 403)" : $"{a} enabled").ConfigureAwait(false);
+    }
+
+    private static Task LimitsPage(HttpContext ctx, AdminContext admin)
+    {
+        if (AccountRoute(ctx) is not { } a || admin.Manager.Entry(a) is null) return NotFound(ctx);
+        var s = S(ctx);
+        var (ok, err) = Flash(ctx);
+        AccountLimits limits;
+        try
+        {
+            limits = admin.Actions.AccountLimitsOf(a);
+        }
+        catch (InvalidDataException e)
+        {
+            err ??= e.Message + " (every rate-limited call is refused; saving the form replaces the file)";
+            limits = AccountLimits.Defaults;
+        }
+        var left = admin.Manager.Budget(a)?.Remaining() ?? new Dictionary<string, int>();
+        var rows = new StringBuilder();
+        foreach (var k in AccountLimits.Keys)
+        {
+            var now = k.PerChat ? "per chat" : left.TryGetValue(k.Key, out var n) ? n.ToString(CultureInfo.InvariantCulture) : "—";
+            rows.Append("<tr>")
+                .Append(Td("Limit", $"<label for=\"l-{k.Key}\"><code>{E(k.Key)}</code></label><br><span class=\"muted\">{E(k.Help)}</span>"))
+                .Append(Td("Value", $"<input id=\"l-{k.Key}\" type=\"number\" name=\"{E(k.Key)}\" min=\"1\" max=\"{AccountLimits.MaxValue}\" required value=\"{limits[k.Key]}\">"))
+                .Append(Td("Left now", E(now)))
+                .Append("</tr>");
+        }
+        var body = "<p>These budgets are counted per <strong>account</strong> and shared by every token bound to it, so two clients together "
+            + "never get more of Telegram than one. A token's own <code>limits</code> still apply as a lower cap: a call needs room in both. "
+            + "Counters survive restarts; a changed value keeps what was already used.</p>"
+            + Form($"/admin/accounts/{a}/limits", s,
+                "<table class=\"resp\"><thead><tr><th>Limit</th><th>Value</th><th>Left now</th></tr></thead><tbody>" + rows + "</tbody></table>"
+                + "<p><button class=\"primary\" type=\"submit\">Save limits</button> <a href=\"/admin/accounts\">Back</a></p>");
+        return Html(ctx, Page("Limits of " + a, body, s, ok, err));
+    }
+
+    private static async Task SetLimitsAsync(HttpContext ctx, AdminContext admin)
+    {
+        if (AccountRoute(ctx) is not { } a || admin.Manager.Entry(a) is null)
+        {
+            await NotFound(ctx).ConfigureAwait(false);
+            return;
+        }
+        var form = await ctx.Request.ReadFormAsync(ctx.RequestAborted).ConfigureAwait(false);
+        var path = $"/admin/accounts/{a}/limits";
+        try
+        {
+            var changes = AccountLimits.Keys.Where(k => form.ContainsKey(k.Key))
+                .Select(k => AccountLimits.ParseAssignment(k.Key + "=" + F(form, k.Key))).ToList();
+            var (before, after) = admin.Actions.SetAccountLimits("admin", a, changes);
+            var changed = AccountLimits.Keys.Where(k => before[k.Key] != after[k.Key]).Select(k => $"{k.Key} {before[k.Key]} → {after[k.Key]}").ToList();
+            await Back(ctx, path, ok: changed.Count == 0 ? "nothing changed" : "saved: " + string.Join(", ", changed)).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is ArgumentException or IOException)
+        {
+            await Back(ctx, path, err: e.Message).ConfigureAwait(false);
+        }
     }
 
     private static Task RemovePage(HttpContext ctx, AdminContext admin, string? err)
