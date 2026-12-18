@@ -24,6 +24,9 @@ internal sealed partial class AdminClient : IDisposable
 
     public List<string> SetCookieHeaders { get; } = [];
 
+    /// <summary>Extra headers on every request (e.g. what a reverse proxy adds).</summary>
+    public Dictionary<string, string> Headers { get; } = new(StringComparer.OrdinalIgnoreCase);
+
     public async Task<HttpResponseMessage> GetAsync(string path)
     {
         using var r = new HttpRequestMessage(HttpMethod.Get, new Uri(_base, path));
@@ -49,6 +52,7 @@ internal sealed partial class AdminClient : IDisposable
     private async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r)
     {
         if (_cookies.Count > 0) r.Headers.Add("Cookie", string.Join("; ", _cookies.Select(c => c.Key + "=" + c.Value)));
+        foreach (var (k, v) in Headers) r.Headers.TryAddWithoutValidation(k, v);
         var response = await _http.SendAsync(r, TestContext.Current.CancellationToken);
         if (response.Headers.TryGetValues("Set-Cookie", out var set))
         {
