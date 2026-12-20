@@ -73,7 +73,7 @@ internal static class FolderSupport
     {
         var n = (name ?? "").Trim();
         if (n.Length is 0 or > MaxNameLength)
-            throw new ArgumentException($"folder name must be 1-{MaxNameLength} characters (Telegram's limit)", nameof(name));
+            throw new ArgumentException($"folder name must be 1-{MaxNameLength} characters (Telegram's limit), got {n.Length}", nameof(name));
         return n;
     }
 
@@ -384,23 +384,47 @@ public sealed class JoinFolderTool
 }
 
 /// <summary>
-/// organize_chats: puts groups and channels into a local folder of the owner (no invite link) and, optionally, mutes them
-/// and moves them to the archive so they leave the main chat list. Needs features.folders and folders.mode on. Only
-/// chats the owner opened to the assistant with a chat rule that allows reading are touched; people, bots, deny-rule
-/// chats and chats under "defaults" are excluded. Nothing is left, deleted or shared.
+/// organize_chats: puts chats into a local folder of the owner (no invite link) and, optionally, mutes and archives the
+/// groups/channels among them so they leave the main chat list. Needs features.folders and folders.mode on. Only chats
+/// the owner opened to the assistant with a chat rule that allows reading are touched; deny-rule chats and chats under
+/// "defaults" are excluded. Without include_private (legacy): groups/channels only, more than 100 are split into
+/// "Name 1", "Name 2", .... With include_private: people and bots are accepted too (never secret chats or Saved
+/// Messages), private chats are never muted or archived, chats already in the folder are skipped, and a folder that
+/// would exceed 100 chats is refused as a whole (nothing changes). Nothing is left, deleted or shared.
 /// </summary>
 public sealed class OrganizeChatsTool
 {
     /// <summary>Why a chat without a read rule is left alone.</summary>
     public const string NoRule = "no chat rule that allows reading: only chats the owner opened to the assistant are organized";
 
+    /// <summary>Skip reason codes of the include_private mode.</summary>
+    public static class Skip
+    {
+        /// <summary>Already explicitly in the folder (included or pinned).</summary>
+        public const string AlreadyInFolder = "already_in_folder";
+        /// <summary>No chat rule with read: true (defaults only, or read: false).</summary>
+        public const string NoReadRule = "no_read_rule";
+        /// <summary>Hit by a deny rule.</summary>
+        public const string Denied = "denied";
+        /// <summary>A secret (end-to-end encrypted) chat.</summary>
+        public const string SecretChat = "secret_chat";
+        /// <summary>Saved Messages (the owner's own chat).</summary>
+        public const string Self = "self";
+        /// <summary>Not in the owner's chat list.</summary>
+        public const string Unknown = "unknown";
+    }
+
     private readonly ToolContext _c;
 
     /// <summary>Creates the tool.</summary>
     public OrganizeChatsTool(ToolContext context) => _c = context;
 
-    /// <summary>Runs the tool.</summary>
+    /// <summary>Runs the tool for groups/channels only (legacy behaviour).</summary>
     public Task<ToolResult> RunAsync(string name, IReadOnlyList<long> chatIds, bool archive, bool mute, CancellationToken ct) =>
+        RunAsync(name, chatIds, archive, mute, false, ct);
+
+    /// <summary>Runs the tool; <paramref name="includePrivate"/> also accepts people and bots (never muted or archived).</summary>
+    public Task<ToolResult> RunAsync(string name, IReadOnlyList<long> chatIds, bool archive, bool mute, bool includePrivate, CancellationToken ct) =>
         _c.Runner.RunAsync("organize_chats", [Need.Folders], async token =>
         {
             var n = FolderSupport.CheckName(name);
@@ -413,56 +437,185 @@ public sealed class OrganizeChatsTool
                     : FolderSupport.Denied(fd, _c.Policy.Config);
                 return new ToolOutcome(ToolResult.Error(text), null, 0, false, "folders", $"{ids.Count} chat(s), mode {Names.Snake(fd.Mode)}, denied");
             }
-            var (groups, excluded) = await FolderSupport.ClassifyAsync(_c, ids, token).ConfigureAwait(false);
-            var candidates = new List<TgChat>();
-            foreach (var chat in groups)
-            {
-                var d = _c.Policy.Effective(chat.Info);
-                if (d.Source == DecisionSource.ChatRule && d.Read) candidates.Add(chat);
-                else excluded.Add(new { id = chat.Id, title = chat.Title, reason = NoRule });
-            }
-            if (candidates.Count == 0)
-                return ToolOutcome.Failed($"none of the {ids.Count} chat(s) can be organized (people, bots, unknown, denied or without a read rule)", null, "folders");
-
-            var chunks = candidates.Chunk(FolderSupport.ChatsPerFolder).ToList();
-            var folders = new List<object>();
-            var done = new List<TgChat>();
-            string? error = null;
-            int archived = 0, muted = 0;
-            for (var i = 0; i < chunks.Count && error is null; i++)
-            {
-                var folderName = FolderSupport.PartName(n, i + 1, chunks.Count);
-                try
-                {
-                    var (folderId, added) = await _c.Telegram.AddToLocalFolderAsync(folderName, [.. chunks[i].Select(x => x.Id)], token).ConfigureAwait(false);
-                    folders.Add(new { name = folderName, folder_id = folderId, chats = chunks[i].Length, added });
-                    foreach (var chat in chunks[i])
-                    {
-                        if (mute) { await _c.Telegram.MuteChatAsync(chat.Id, token).ConfigureAwait(false); muted++; }
-                        if (archive) { await _c.Telegram.ArchiveChatAsync(chat.Id, token).ConfigureAwait(false); archived++; }
-                        done.Add(chat);
-                    }
-                }
-                catch (TelegramCallException e)
-                {
-                    error = (FolderSupport.Friendly(e) is { } f ? $"{f} [telegram: {e.TdMessage}]" : null) ?? $"Telegram refused: {FolderSupport.ErrorName(e)}";
-                }
-            }
-            var payload = new
-            {
-                status = error is null ? "organized" : done.Count > 0 ? "partly_organized" : "nothing_organized",
-                folders,
-                organized = done.Count,
-                muted,
-                archived,
-                not_processed = candidates.Count - done.Count,
-                excluded,
-                error,
-                hint = archive && !mute ? "Unmuted chats return to the main list with each new message; pass mute=true to keep them archived." : null,
-            };
-            var reason = $"mode on, {ids.Count} chat(s), {folders.Count} folder(s), {done.Count} organized, {muted} muted, {archived} archived, {excluded.Count} excluded"
-                + (error is null ? "" : ", stopped by telegram error");
-            var result = done.Count == 0 && error is not null ? ToolResult.Error(error) : ToolResult.Ok(payload);
-            return new ToolOutcome(result, null, done.Count, true, "folders", reason);
+            return includePrivate
+                ? await WithPrivateAsync(n, ids, archive, mute, token).ConfigureAwait(false)
+                : await LegacyAsync(n, ids, archive, mute, token).ConfigureAwait(false);
         }, ct);
+
+    private bool HasReadRule(TgChat chat)
+    {
+        var d = _c.Policy.Effective(chat.Info);
+        return d.Source == DecisionSource.ChatRule && d.Read;
+    }
+
+    private static bool IsPrivate(TgChat chat) => chat.Kind is ChatKind.Private or ChatKind.Bot;
+
+    private static string Friendly(TelegramCallException e) =>
+        (FolderSupport.Friendly(e) is { } f ? $"{f} [telegram: {e.TdMessage}]" : null) ?? $"Telegram refused: {FolderSupport.ErrorName(e)}";
+
+    private async Task<ToolOutcome> LegacyAsync(string n, IReadOnlyList<long> ids, bool archive, bool mute, CancellationToken token)
+    {
+        var (groups, excluded) = await FolderSupport.ClassifyAsync(_c, ids, token).ConfigureAwait(false);
+        var candidates = new List<TgChat>();
+        foreach (var chat in groups)
+        {
+            if (HasReadRule(chat)) candidates.Add(chat);
+            else excluded.Add(new { id = chat.Id, title = chat.Title, reason = NoRule });
+        }
+        if (candidates.Count == 0)
+            return ToolOutcome.Failed($"none of the {ids.Count} chat(s) can be organized (people, bots, unknown, denied or without a read rule); "
+                + "for people and bots pass include_private=true", null, "folders");
+
+        var chunks = candidates.Chunk(FolderSupport.ChatsPerFolder).ToList();
+        var folders = new List<object>();
+        var done = new List<TgChat>();
+        string? error = null;
+        int archived = 0, muted = 0;
+        for (var i = 0; i < chunks.Count && error is null; i++)
+        {
+            var folderName = FolderSupport.PartName(n, i + 1, chunks.Count);
+            try
+            {
+                var (folderId, added) = await _c.Telegram.AddToLocalFolderAsync(folderName, [.. chunks[i].Select(x => x.Id)], token).ConfigureAwait(false);
+                folders.Add(new { name = folderName, folder_id = folderId, chats = chunks[i].Length, added });
+                foreach (var chat in chunks[i])
+                {
+                    if (mute) { await _c.Telegram.MuteChatAsync(chat.Id, token).ConfigureAwait(false); muted++; }
+                    if (archive) { await _c.Telegram.ArchiveChatAsync(chat.Id, token).ConfigureAwait(false); archived++; }
+                    done.Add(chat);
+                }
+            }
+            catch (TelegramCallException e)
+            {
+                error = Friendly(e);
+            }
+        }
+        var payload = new
+        {
+            status = error is null ? "organized" : done.Count > 0 ? "partly_organized" : "nothing_organized",
+            folders,
+            organized = done.Count,
+            muted,
+            archived,
+            not_processed = candidates.Count - done.Count,
+            excluded,
+            error,
+            hint = archive && !mute ? "Unmuted chats return to the main list with each new message; pass mute=true to keep them archived." : null,
+        };
+        var reason = $"mode on, {ids.Count} chat(s), {folders.Count} folder(s), {done.Count} organized, {muted} muted, {archived} archived, {excluded.Count} excluded"
+            + (error is null ? "" : ", stopped by telegram error");
+        var result = done.Count == 0 && error is not null ? ToolResult.Error(error) : ToolResult.Ok(payload);
+        return new ToolOutcome(result, null, done.Count, true, "folders", reason);
+    }
+
+    private async Task<ToolOutcome> WithPrivateAsync(string n, IReadOnlyList<long> ids, bool archive, bool mute, CancellationToken token)
+    {
+        var me = await _c.Telegram.GetMeAsync(token).ConfigureAwait(false);
+        var skipped = new List<object>();
+        void SkipChat(long id, string? title, string code, string detail) =>
+            skipped.Add(title is null ? new { id, reason = code, detail } : (object)new { id, title, reason = code, detail });
+
+        var candidates = new List<TgChat>();
+        foreach (var id in ids)
+        {
+            TgChat chat;
+            try
+            {
+                chat = await _c.Telegram.GetChatAsync(id, token).ConfigureAwait(false);
+            }
+            catch (TelegramCallException)
+            {
+                SkipChat(id, null, Skip.Unknown, "unknown chat id (not in the owner's chat list)");
+                continue;
+            }
+            // Deny rules first and without the title: a denied chat stays hidden.
+            if (_c.Policy.Effective(chat.Info).Source == DecisionSource.Deny) SkipChat(id, null, Skip.Denied, Denials.HardDeny);
+            else if (chat.IsSecret) SkipChat(id, chat.Title, Skip.SecretChat, "secret chats are never organized");
+            else if (IsPrivate(chat) && chat.Id == me.Id) SkipChat(id, chat.Title, Skip.Self, "Saved Messages (the owner's own chat) is never organized");
+            else if (!HasReadRule(chat)) SkipChat(id, chat.Title, Skip.NoReadRule, NoRule);
+            else candidates.Add(chat);
+        }
+
+        TgLocalFolder? folder;
+        try
+        {
+            folder = await _c.Telegram.FindLocalFolderAsync(n, token).ConfigureAwait(false);
+        }
+        catch (TelegramCallException e)
+        {
+            return new ToolOutcome(ToolResult.Error(Friendly(e)), null, 0, true, "telegram", $"mode on, private, telegram error {FolderSupport.ErrorName(e)}");
+        }
+        var inFolder = folder?.ChatIds ?? new HashSet<long>();
+        var fresh = new List<TgChat>();
+        foreach (var chat in candidates)
+        {
+            if (inFolder.Contains(chat.Id)) SkipChat(chat.Id, chat.Title, Skip.AlreadyInFolder, $"already in folder \"{n}\"");
+            else fresh.Add(chat);
+        }
+        var privates = fresh.Count(IsPrivate);
+        string Reason(string tail) =>
+            $"mode on, private, {ids.Count} chat(s), folder {(folder is null ? "new" : "existing")}, " + tail;
+
+        if (fresh.Count == 0)
+        {
+            if (candidates.Count == 0)
+                return ToolOutcome.Failed($"none of the {ids.Count} chat(s) can be organized (unknown, denied, secret, Saved Messages or without a read rule)", null, "folders");
+            var nothing = new { status = "nothing_to_add", folder = new { name = n, folder_id = folder?.Id, chats = inFolder.Count }, added = Array.Empty<object>(), skipped };
+            return new ToolOutcome(ToolResult.Ok(nothing), null, 0, true, "folders", Reason($"0 added, {skipped.Count} skipped"));
+        }
+
+        var limit = FolderSupport.ChatsPerFolder;
+        if (inFolder.Count + fresh.Count > limit)
+        {
+            var room = Math.Max(0, limit - inFolder.Count);
+            var text = $"Folder \"{n}\" would get {inFolder.Count + fresh.Count} chats, but Telegram allows {limit} per folder without Premium: "
+                + $"it has {inFolder.Count}, so {room} of the {fresh.Count} new chat(s) fit and {fresh.Count - room} are over. Nothing was changed. "
+                + "Split the list and use a second folder name for the rest.";
+            return new ToolOutcome(ToolResult.Error(text), null, 0, false, "folders",
+                Reason($"{fresh.Count} new ({privates} private), refused: over {limit} per folder ({inFolder.Count} already)"));
+        }
+
+        int folderId;
+        try
+        {
+            (folderId, _) = await _c.Telegram.AddToLocalFolderAsync(n, [.. fresh.Select(x => x.Id)], token).ConfigureAwait(false);
+        }
+        catch (TelegramCallException e)
+        {
+            return new ToolOutcome(ToolResult.Error(Friendly(e)), null, 0, true, "telegram",
+                Reason($"{fresh.Count} new ({privates} private), telegram error {FolderSupport.ErrorName(e)}"));
+        }
+
+        // Only groups/channels follow archive/mute; people and bots are never muted or archived.
+        string? error = null;
+        int archived = 0, muted = 0;
+        foreach (var chat in fresh.Where(x => !IsPrivate(x)))
+        {
+            try
+            {
+                if (mute) { await _c.Telegram.MuteChatAsync(chat.Id, token).ConfigureAwait(false); muted++; }
+                if (archive) { await _c.Telegram.ArchiveChatAsync(chat.Id, token).ConfigureAwait(false); archived++; }
+            }
+            catch (TelegramCallException e)
+            {
+                error = Friendly(e);
+                break;
+            }
+        }
+        var payload = new
+        {
+            status = error is null ? "organized" : "partly_organized",
+            folder = new { name = n, folder_id = folderId, created = folder is null, chats = inFolder.Count + fresh.Count },
+            added = fresh.Select(x => new { id = x.Id, title = x.Title, type = Names.Snake(x.Kind) }).ToList(),
+            private_added = privates,
+            muted,
+            archived,
+            skipped,
+            error,
+            note = "People and bots are only added to the folder: they are never muted or archived.",
+        };
+        var reason = Reason($"{fresh.Count} added ({privates} private), {muted} muted, {archived} archived, {skipped.Count} skipped")
+            + (error is null ? "" : ", mute/archive stopped by telegram error");
+        return new ToolOutcome(ToolResult.Ok(payload), null, fresh.Count, true, "folders", reason);
+    }
 }

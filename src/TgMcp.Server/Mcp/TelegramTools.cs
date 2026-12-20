@@ -355,16 +355,21 @@ public sealed class TelegramTools
 
     /// <summary>organize_chats.</summary>
     [McpServerTool(Name = "organize_chats", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true)]
-    [Description("Put groups/channels into a LOCAL folder of the owner's account (no invite link; created if missing, extended if it exists) and, " +
-        "by default, mute them and move them to the archive so they leave the owner's main chat list. Only chats with a read rule in the owner's " +
-        "policy are touched; nothing is left, deleted or shared. Needs folders mode \"on\". Only when the owner asked for it.")]
+    [Description("Put chats into a LOCAL folder of the owner's account (no invite link; created if missing, extended if it exists, existing chats " +
+        "are kept). By default only groups/channels, which are muted and moved to the archive so they leave the main chat list. " +
+        "include_private=true also accepts people and bots: those are ONLY added to the folder, never muted or archived; chats already in the " +
+        "folder are skipped and a folder that would exceed 100 chats is refused with nothing changed (no split). Only chats with a read rule in " +
+        "the owner's policy are touched; secret chats and Saved Messages never; nothing is left, deleted or shared. Needs folders mode \"on\". " +
+        "Only when the owner asked for it.")]
     public async Task<CallToolResult> OrganizeChats(
-        [Description("Folder name, 1-12 characters (a number is appended when more than 100 chats are split).")] string name,
-        [Description("Chat ids of groups/channels (1-1000), e.g. from find_chats or list_chats.")] long[] chat_ids,
-        [Description("Move the chats to the archive (out of the main chat list).")] bool archive = true,
-        [Description("Mute the chats; unmuted archived chats return to the main list with every new message.")] bool mute = true,
+        [Description("Folder name, 1-12 characters (Telegram's limit). Without include_private a number is appended when more than 100 chats are split.")] string name,
+        [Description("Chat ids (1-1000), e.g. from find_chats or list_chats.")] long[] chat_ids,
+        [Description("Move the groups/channels to the archive (out of the main chat list). Never applies to people and bots.")] bool archive = true,
+        [Description("Mute the groups/channels; unmuted archived chats return to the main list with every new message. Never applies to people and bots.")] bool mute = true,
+        [Description("Also accept private chats with people and bots (added to the folder only). All-or-nothing on the 100-chat folder limit; " +
+            "the result lists added and skipped chats with a reason.")] bool include_private = false,
         CancellationToken cancellationToken = default) =>
-        Map(await _organize.RunAsync(name, chat_ids, archive, mute, cancellationToken).ConfigureAwait(false));
+        Map(await _organize.RunAsync(name, chat_ids, archive, mute, include_private, cancellationToken).ConfigureAwait(false));
 
     /// <summary>join_chat_folder.</summary>
     [McpServerTool(Name = "join_chat_folder", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
