@@ -560,4 +560,141 @@ public class FolderToolTests
         Assert.Equal(2, partial.GetProperty("not_processed").GetInt32());
         Assert.False(string.IsNullOrEmpty(partial.GetProperty("error").GetString()));
     }
+
+    // ---- organize_chats with include_private ----
+
+    private static readonly long[] People = [2001, 2002, 2003, 2004, 2005];
+    private const long BotChat = 3001;
+    private const long SecretChat = -2000000000007;
+    private const long SavedMessages = 777; // FakeTelegram.Me.Id
+
+    /// <summary>Read rules for the groups 1..groups, then for <paramref name="privates"/>.</summary>
+    private static (string, string)[] Rules(int groups, params long[] privates) =>
+        [.. ReadRules(groups), .. privates.SelectMany((id, i) => new[] { ($"Chats__{groups + i}__Id", id.ToString(System.Globalization.CultureInfo.InvariantCulture)), ($"Chats__{groups + i}__Read", "true") })];
+
+    private static Harness HP(params (string, string)[] extra)
+    {
+        var h = H([("Folders__Mode", "on"), .. extra]);
+        for (var i = 0; i < People.Length; i++) h.Telegram.Add(new TgChat(People[i], $"Person {i + 1}", [], ChatKind.Private));
+        h.Telegram.Add(new TgChat(BotChat, "Helper bot", ["helper_bot"], ChatKind.Bot));
+        h.Telegram.Add(new TgChat(SecretChat, "Person 1", [], ChatKind.Private, IsSecret: true));
+        h.Telegram.Add(new TgChat(SavedMessages, "Owner", ["owner_user"], ChatKind.Private));
+        return h;
+    }
+
+    private static Dictionary<long, string?> Skipped(JsonElement root) =>
+        root.GetProperty("skipped").EnumerateArray().ToDictionary(e => e.GetProperty("id").GetInt64(), e => e.GetProperty("reason").GetString());
+
+    private static long[] AddedIds(JsonElement root) => [.. root.GetProperty("added").EnumerateArray().Select(e => e.GetProperty("id").GetInt64())];
+
+    [Fact]
+    public async Task Organize_private_chats_only_with_include_private_and_never_muted_or_archived()
+    {
+        var legacy = HP(Rules(0, 2001, 2002));
+        var refused = await legacy.Organize.RunAsync("SP волна 1", [2001, 2002], true, true, Ct);
+        Assert.True(refused.IsError); // today's behaviour: people are not organized without the flag
+        Assert.Contains("include_private=true", refused.Text, StringComparison.Ordinal);
+        Assert.Empty(legacy.Telegram.LocalFolders);
+
+        var h = HP(Rules(2, 2001, 2002, BotChat));
+        var root = Json(await h.Organize.RunAsync("SP волна 1", [2001, 2002, BotChat, -1000000000001, -1000000000002], true, true, true, Ct));
+        Assert.Equal("organized", root.GetProperty("status").GetString());
+        long[] all = [2001, 2002, BotChat, -1000000000001, -1000000000002];
+        Assert.Equal(all, h.Telegram.LocalFolders["SP волна 1"]);
+        Assert.Equal(all, AddedIds(root));
+        long[] groups = [-1000000000001, -1000000000002];
+        Assert.Equal(groups, h.Telegram.Muted); // groups follow archive/mute
+        Assert.Equal(groups, h.Telegram.Archived);
+        Assert.Equal(3, root.GetProperty("private_added").GetInt32());
+        Assert.True(root.GetProperty("folder").GetProperty("created").GetBoolean());
+        Assert.Equal(5, root.GetProperty("folder").GetProperty("chats").GetInt32());
+        Assert.Empty(h.Telegram.FolderLinks);
+        Assert.Contains("5 added (3 private), 2 muted, 2 archived, 0 skipped", h.LastAudit.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("Person", h.LastAudit.Reason, StringComparison.Ordinal);
+
+        var flags = HP(Rules(1, 2001));
+        Json(await flags.Organize.RunAsync("Mixed", [2001, -1000000000001], false, false, true, Ct));
+        Assert.Empty(flags.Telegram.Muted);
+        Assert.Empty(flags.Telegram.Archived);
+    }
+
+    [Fact]
+    public async Task Organize_private_skips_with_reasons_secret_self_denied_no_rule_unknown_and_already_in_folder()
+    {
+        var h = HP([.. Rules(0, 2001, 2002, 2003, SecretChat, SavedMessages), ("Chats__5__Id", "2004"), ("Chats__5__Read", "false"), ("Deny__0__Id", "2003")]);
+        h.Telegram.LocalFolders["SP волна 1"] = [2002];
+        var root = Json(await h.Organize.RunAsync("SP волна 1", [2001, 2002, 2003, 2004, 2005, SecretChat, SavedMessages, 9999], true, true, true, Ct));
+        long[] added = [2001];
+        Assert.Equal(added, AddedIds(root));
+        long[] folder = [2002, 2001]; // appended, the existing chat stays first
+        Assert.Equal(folder, h.Telegram.LocalFolders["SP волна 1"]);
+        Assert.False(root.GetProperty("folder").GetProperty("created").GetBoolean());
+        var skipped = Skipped(root);
+        Assert.Equal(OrganizeChatsTool.Skip.AlreadyInFolder, skipped[2002]);
+        Assert.Equal(OrganizeChatsTool.Skip.Denied, skipped[2003]);
+        Assert.Equal(OrganizeChatsTool.Skip.NoReadRule, skipped[2004]); // read: false
+        Assert.Equal(OrganizeChatsTool.Skip.NoReadRule, skipped[2005]); // defaults only
+        Assert.Equal(OrganizeChatsTool.Skip.SecretChat, skipped[SecretChat]);
+        Assert.Equal(OrganizeChatsTool.Skip.Self, skipped[SavedMessages]);
+        Assert.Equal(OrganizeChatsTool.Skip.Unknown, skipped[9999]);
+        Assert.Equal(7, skipped.Count);
+        var denied = root.GetProperty("skipped").EnumerateArray().Single(e => e.GetProperty("id").GetInt64() == 2003);
+        Assert.False(denied.TryGetProperty("title", out _)); // a denied chat's name is not revealed
+        Assert.Empty(h.Telegram.Muted);
+        Assert.Empty(h.Telegram.Archived);
+
+        var again = Json(await h.Organize.RunAsync("SP волна 1", [2001, 2002], true, true, true, Ct));
+        Assert.Equal("nothing_to_add", again.GetProperty("status").GetString());
+        Assert.Equal(2, h.Telegram.LocalFolders["SP волна 1"].Count);
+
+        var none = await h.Organize.RunAsync("SP волна 1", [2005, SecretChat, SavedMessages], true, true, true, Ct);
+        Assert.True(none.IsError);
+        Assert.Contains("none of the 3 chat(s)", none.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Organize_private_refuses_over_100_as_a_whole_and_never_splits()
+    {
+        var h = HP(Rules(105, 2001));
+        long[] ids = [.. Ids(105)];
+        var over = await h.Organize.RunAsync("SP волна 1", ids, true, true, true, Ct);
+        Assert.True(over.IsError);
+        Assert.Contains("100 of the 105 new chat(s) fit and 5 are over", over.Text, StringComparison.Ordinal);
+        Assert.Contains("Nothing was changed", over.Text, StringComparison.Ordinal);
+        Assert.Empty(h.Telegram.LocalFolders);
+        Assert.Empty(h.Telegram.Muted);
+
+        // An existing folder counts: included and pinned chats.
+        h.Telegram.LocalFolders["SP волна 2"] = [.. Ids(98)];
+        h.Telegram.PinnedInLocalFolders["SP волна 2"] = [-1000000000099];
+        var full = await h.Organize.RunAsync("SP волна 2", [2001, -1000000000100, -1000000000101], false, false, true, Ct);
+        Assert.True(full.IsError);
+        Assert.Contains("it has 99, so 1 of the 3 new chat(s) fit and 2 are over", full.Text, StringComparison.Ordinal);
+        Assert.Equal(98, h.Telegram.LocalFolders["SP волна 2"].Count);
+
+        Json(await h.Organize.RunAsync("SP волна 2", [2001, -1000000000001], false, false, true, Ct)); // 1 new + 1 already in: fits
+        Assert.Equal(99, h.Telegram.LocalFolders["SP волна 2"].Count);
+
+        var legacy = H([("Folders__Mode", "on"), .. ReadRules(105)]); // legacy path still splits
+        Json(await legacy.Organize.RunAsync("Logistics", ids, true, true, Ct));
+        Assert.Equal(100, legacy.Telegram.LocalFolders["Logistics 1"].Count);
+        Assert.Equal(5, legacy.Telegram.LocalFolders["Logistics 2"].Count);
+    }
+
+    [Fact]
+    public async Task Organize_private_keeps_the_policy_gate_and_checks_the_name_in_characters()
+    {
+        var draft = H([("Folders__Mode", "draft"), .. Rules(0, 2001)]);
+        Assert.True((await draft.Organize.RunAsync("SP", [2001], true, true, true, Ct)).IsError);
+        Assert.Empty(draft.Telegram.LocalFolders);
+        var off = new Harness([("Enabled", "true"), ("Folders__Mode", "on"), .. Rules(0, 2001)]); // features.folders off
+        Assert.True((await off.Organize.RunAsync("SP", [2001], true, true, true, Ct)).IsError);
+
+        var h = HP(Rules(0, 2001));
+        var tooLong = await h.Organize.RunAsync("SP волна 1234", [2001], true, true, true, Ct);
+        Assert.True(tooLong.IsError);
+        Assert.Contains("1-12 characters", tooLong.Text, StringComparison.Ordinal);
+        Assert.Contains("got 13", tooLong.Text, StringComparison.Ordinal);
+        Json(await h.Organize.RunAsync("SP волна 12", [2001], true, true, true, Ct)); // 11 characters, 20 bytes
+    }
 }
