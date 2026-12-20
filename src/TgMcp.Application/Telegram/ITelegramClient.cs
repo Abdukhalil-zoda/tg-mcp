@@ -8,7 +8,8 @@ namespace TgMcp.Application.Telegram;
 /// <param name="Usernames">Active public usernames, without '@'.</param>
 /// <param name="Kind">Policy chat kind.</param>
 /// <param name="IsForum">True for forum supergroups (chats with topics).</param>
-public sealed record TgChat(long Id, string Title, IReadOnlyList<string> Usernames, ChatKind Kind, bool IsForum = false)
+/// <param name="IsSecret">True for secret (end-to-end encrypted) chats; their <paramref name="Kind"/> is Private or Bot.</param>
+public sealed record TgChat(long Id, string Title, IReadOnlyList<string> Usernames, ChatKind Kind, bool IsForum = false, bool IsSecret = false)
 {
     /// <summary>The policy view of this chat.</summary>
     public ChatInfo Info => new(Id, Title, Usernames, Kind);
@@ -128,6 +129,16 @@ public sealed record TgChatPreview(long? ChatId, string Title, string Type, Chat
 {
     /// <summary>True for groups, supergroups and channels.</summary>
     public bool Joinable => Type is "group" or "supergroup" or "channel";
+}
+
+/// <summary>A chat folder of the owner with its explicit chat lists.</summary>
+/// <param name="Id">Folder id.</param>
+/// <param name="IncludedChatIds">Explicitly included chats.</param>
+/// <param name="PinnedChatIds">Pinned chats (they count against the per-folder limit too).</param>
+public sealed record TgLocalFolder(int Id, IReadOnlyList<long> IncludedChatIds, IReadOnlyList<long> PinnedChatIds)
+{
+    /// <summary>All explicit chats of the folder (included and pinned, distinct).</summary>
+    public IReadOnlySet<long> ChatIds => IncludedChatIds.Concat(PinnedChatIds).ToHashSet();
 }
 
 /// <summary>Result of a join.</summary>
@@ -361,6 +372,12 @@ public interface ITelegramClient
     /// folder id and how many of the chats were not in it before.
     /// </summary>
     Task<(int FolderId, int Added)> AddToLocalFolderAsync(string name, IReadOnlyList<long> chatIds, CancellationToken ct);
+
+    /// <summary>
+    /// The owner's folder named exactly <paramref name="name"/> with its explicitly included and pinned chat ids
+    /// (getChatFolder), or null if there is none. Chats matched only by the folder's type flags are not listed.
+    /// </summary>
+    Task<TgLocalFolder?> FindLocalFolderAsync(string name, CancellationToken ct);
 
     /// <summary>Moves a chat to the archive chat list (addChatToList). The chat itself is not changed or left.</summary>
     Task ArchiveChatAsync(long chatId, CancellationToken ct);

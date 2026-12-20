@@ -647,6 +647,16 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
     }
 
     /// <inheritdoc />
+    public async Task<TgLocalFolder?> FindLocalFolderAsync(string name, CancellationToken ct)
+    {
+        var folders = S.Folders ?? throw new TelegramUnavailableException("chat folder list not received from Telegram yet");
+        var existing = folders.FirstOrDefault(f => string.Equals(f.Name?.Text?.Text, name, StringComparison.Ordinal));
+        if (existing is null) return null;
+        var folder = await S.CallAsync(new GetChatFolder { ChatFolderId = existing.Id }, ct).ConfigureAwait(false);
+        return new TgLocalFolder(existing.Id, folder.IncludedChatIds ?? [], folder.PinnedChatIds ?? []);
+    }
+
+    /// <inheritdoc />
     public async Task ArchiveChatAsync(long chatId, CancellationToken ct)
     {
         await S.CallAsync(new AddChatToList { ChatId = chatId, ChatList = new ChatList.ChatListArchive() }, ct).ConfigureAwait(false);
@@ -895,7 +905,7 @@ public sealed class TdTelegramClient : ITelegramClient, IInboundMessageSource, I
                 {
                     var user = await S.CallAsync(new GetUser { UserId = s.UserId }, ct).ConfigureAwait(false);
                     var kind = user.Type is UserType.UserTypeBot ? ChatKind.Bot : ChatKind.Private;
-                    return new TgChat(chat.Id, chat.Title ?? "", Usernames(user.Usernames), kind);
+                    return new TgChat(chat.Id, chat.Title ?? "", Usernames(user.Usernames), kind, IsSecret: true);
                 }
             case ChatType.ChatTypeSupergroup sg:
                 {

@@ -378,6 +378,16 @@ internal sealed class FakeTelegram : ITelegramClient
         return Task.FromResult((100 + LocalFolders.Keys.ToList().IndexOf(name), fresh.Count));
     }
 
+    public Dictionary<string, List<long>> PinnedInLocalFolders { get; } = [];
+
+    public Task<TgLocalFolder?> FindLocalFolderAsync(string name, CancellationToken ct)
+    {
+        Calls++;
+        if (!LocalFolders.TryGetValue(name, out var list)) return Task.FromResult<TgLocalFolder?>(null);
+        var pinned = PinnedInLocalFolders.TryGetValue(name, out var p) ? p : [];
+        return Task.FromResult<TgLocalFolder?>(new TgLocalFolder(100 + LocalFolders.Keys.ToList().IndexOf(name), [.. list], [.. pinned]));
+    }
+
     public Task ArchiveChatAsync(long chatId, CancellationToken ct)
     {
         Calls++;
