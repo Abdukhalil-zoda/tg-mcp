@@ -31,6 +31,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 - Admin behind a TLS reverse proxy: `X-Forwarded-Proto`/`X-Forwarded-For` honoured only from `TGMCP_TrustedProxies`
   (login limit per real client; plain http from a trusted proxy refused). README has an nginx example (`/mcp/`
   unbuffered with long timeouts, `/admin` to the admin listener, everything else 404).
+- `organize_chats` `include_private` (default `false`, so existing calls behave as before): also puts private chats with
+  people and bots that have a `read: true` rule into the local folder, **without** muting or archiving them (groups and
+  channels in the same call still follow `archive`/`mute`). Secret chats and Saved Messages are never added. Chats
+  already in the folder are skipped, existing chats are kept, and a folder that would exceed 100 chats (included +
+  pinned) is refused as a whole with nothing changed instead of being split. The result lists `added` and `skipped`
+  chats with a reason code; the audit record counts the private chats added. The folder-name error now says the length.
 - Admin audit log `/data/admin-audit.jsonl`: admin and CLI actions, permission changes with a before/after diff, HTTP
   authentication failures; no token values, passwords, login inputs or client addresses. Tool audit records in HTTP
   mode carry the token name and the sha256 prefix of its effective policy.
